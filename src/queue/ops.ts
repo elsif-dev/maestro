@@ -378,6 +378,13 @@ export async function queueNext(
       const main = boundary.mainTree();
       if (!main.trim()) throw new Error("merge queue: main tree is empty during recovery");
       if (main !== batch.base_tree && !ctx.store.mergeQueue.batches.advanceBase(batch.id, batch.base_tree, main, ctx.now())) throw new Error("merge queue: could not advance incomplete batch base");
+      // A rebuild on a moved base can change a member's stacked diff; an approval of the old
+      // stack no longer vouches for it, so each member is reviewed again.
+      if (main !== batch.base_tree) {
+        for (const member of batch.members) {
+          if (member.review_run_id) ctx.store.mergeQueue.batches.clearReviewRun(batch.id, member.entry_id, member.review_run_id, ctx.now());
+        }
+      }
       const result = await build(batch, boundary);
       heartbeat();
       return result;

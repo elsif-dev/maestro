@@ -1421,6 +1421,7 @@ function seedBuiltBatch(f: ReturnType<typeof fixture>, prs: readonly number[], o
 test("#392: a built batch whose drain died before QA is handed back to the next drain", async t => {
   const f = fixture(t);
   const { entries, batch } = seedBuiltBatch(f, [721, 722]);
+  for (const entry of entries) assert.equal(f.p.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, f.clock.now()), true);
   seedRunningLock(f);
   const fake = fakeStack("recover-base");
   fake.markExists("recover-base");
@@ -1434,12 +1435,14 @@ test("#392: a built batch whose drain died before QA is handed back to the next 
   const reopened = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
   assert.deepEqual(reopened?.members.map(m => m.expected_tree), entries.map(e => `tree-${e.id}`));
   assert.equal(reopened?.resolve_cursor, undefined, "the recovery cursor is released");
+  assert.deepEqual(reopened?.members.map(m => m.review_run_id), entries.map(e => `review-${e.id}`), "an unchanged base keeps the approvals");
   assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "no second batch is opened");
 });
 
 test("#392: a built batch whose base fell behind main is restacked on the new main", async t => {
   const f = fixture(t);
-  const { batch } = seedBuiltBatch(f, [723, 724]);
+  const { entries, batch } = seedBuiltBatch(f, [723, 724]);
+  for (const entry of entries) assert.equal(f.p.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, f.clock.now()), true);
   seedRunningLock(f);
   const fake = fakeStack("moved-main");
   fake.markExists("recover-base");
@@ -1448,6 +1451,8 @@ test("#392: a built batch whose base fell behind main is restacked on the new ma
   assert.equal(result.batch_id, `batch-${batch.id}`);
   assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.base_tree, "moved-main");
   assert.ok(fake.calls.some(c => c.op === "apply"), "the members are reapplied on the new base");
+  assert.deepEqual(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.map(m => m.review_run_id), [undefined, undefined],
+    "approvals of the old stack are cleared so each member is reviewed again");
 });
 
 test("#392: a built batch with an attached QA run is not handed back", async t => {
