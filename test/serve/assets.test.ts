@@ -6,6 +6,7 @@ import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer } from '../../src/serve/server.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { commitInit, makeProject } from '../helpers/project.ts';
 
 type Reply = { status: number; type: string; length: number; body: Buffer };
 
@@ -144,5 +145,51 @@ test('#371 buffered review metadata (rounds.jsonl) stays capped and the 413 name
     const index = await get('/ux/shots/');
     assert.equal(index.status, 413);
     assert.match(index.body.toString(), /document size limit.*2097152 bytes.*ux\/shots\/rounds\.jsonl/s);
+  });
+});
+
+test('#388 a docs tree past 1000 entries and 16 MB of markdown still serves every page', async () => {
+  const project = makeProject();
+  const root = project.root;
+  const docs = join(root, '.maestro/docs');
+  mkdirSync(join(docs, 'prd'), { recursive: true });
+  writeFileSync(join(docs, 'prd/2026-11-01-demo.md'), '# Demo\n\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | X | |\n');
+  commitInit(root);
+  const dir = review(root, 'shots');
+  const feature = join(docs, 'features/demo/F1-x');
+  mkdirSync(join(feature, 'mockups'), { recursive: true });
+  writeFileSync(join(feature, 'mockups/index.html'), '<h1>Mockup</h1>');
+  // Unbuffered assets: 120 folders of 10 svg files each (1320 entries).
+  for (let d = 0; d < 120; d++) {
+    const assets = join(feature, 'mockups', `set-${d}`);
+    mkdirSync(assets);
+    for (let f = 0; f < 10; f++) writeFileSync(join(assets, `icon-${f}.svg`), '<svg/>');
+  }
+  // Nine 1.9 MB docs: each under the per-document cap, 17 MB in total.
+  for (let i = 0; i < 9; i++) writeFileSync(join(feature, `notes-${i}.md`), `# Notes ${i}\n${'x'.repeat(1.9 * 1024 * 1024)}`);
+  writeFileSync(join(feature, 'architecture.md'), '# Architecture');
+  writeFileSync(join(dir, 'rounds.jsonl'), '');
+  await withServer(root, async (get) => {
+    for (const path of ['/', '/docs/', '/docs/features/demo/F1-x/architecture.md', '/ux/shots/', '/ux/shots/home.html',
+      '/mockups/demo/F1-x/', '/mockups/demo/F1-x/set-119/icon-9.svg', '/ux/shots/compare?file=home.html&a=current&b=reference']) {
+      const reply = await get(path);
+      assert.equal(reply.status, 200, `${path}: ${reply.body.toString().slice(0, 200)}`);
+    }
+    assert.match((await get('/')).body.toString(), /F1 X/);
+  });
+  project.store.close();
+});
+
+test('#388 a doc page buffers only its own document, not every doc in the tree', async () => {
+  const root = tempDir('maestro-serve-doc-scope-');
+  const docs = join(root, '.maestro/docs');
+  mkdirSync(join(docs, 'other'), { recursive: true });
+  writeFileSync(join(docs, 'other/huge.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  writeFileSync(join(docs, 'healthy.md'), '# Healthy');
+  await withServer(root, async (get) => {
+    const page = await get('/docs/healthy.md');
+    assert.equal(page.status, 200, page.body.toString());
+    assert.equal((await get('/docs/other/huge.md')).status, 413);
+    assert.equal((await get('/docs/')).status, 413);
   });
 });

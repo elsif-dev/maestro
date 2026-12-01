@@ -6,7 +6,7 @@ import { terminalPage } from './ansi.ts';
 import { overlay } from './overlay.ts';
 import { escapeHtml, page } from './page.ts';
 import { uxComparePage, uxIndexPage } from './ux-pages.ts';
-import { buildDocsIndex, resolveRepoDocPath, safeRepoDocsRoots, scanRepoDocs, type DocRow, type DocsIndex, type RepoDocRow } from './docs-index.ts';
+import { buildDocsIndex, listDocPaths, listRepoDocPaths, resolveRepoDocPath, safeRepoDocsRoots, scanRepoDocs, type DocRow, type DocsIndex, type RepoDocRow } from './docs-index.ts';
 import { breadcrumb, docUrl, resolveRelativeLink, siblings, type Crumb, type DocsBase, type SiblingEntry } from './docs-nav.ts';
 import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
@@ -30,9 +30,10 @@ const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 // Only text that is buffered and inlined (markdown, HTML, terminal captures)
 // is capped. Binary assets stream straight from disk, so neither a single
 // image nor a folder full of screenshots counts against these limits (#371).
+// A request reads its documents one at a time and keeps only small rows, so
+// the per-document cap bounds what it buffers whatever the tree's size;
+// there is no whole-tree entry or byte total (#388).
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
-const MAX_WALK_ENTRIES = 1000;
-const MAX_WALK_DOCUMENT_BYTES = 16 * 1024 * 1024;
 const MAX_WALK_DEPTH = 16;
 
 /** A served limit was hit; the response names the limit, its value and the path. */
@@ -56,7 +57,15 @@ function readBounded(path: string): string {
   return readFileSync(path, 'utf8');
 }
 
-function boundTree(root: string, budget = { entries: 0, bytes: 0 }): void {
+/**
+ * Checks a tree a route walks before the route reads it: no directory is
+ * nested deeper than `MAX_WALK_DEPTH` and, when the route buffers every
+ * document in it (`'documents'`), no markdown or `.jsonl` file is over
+ * `MAX_DOCUMENT_BYTES`. A route that only lists paths passes `'depth'`.
+ * Other files (svg, fonts, html, css, images) are streamed or read on their
+ * own request, so they never count (#371, #388).
+ */
+function boundTree(root: string, reads: 'documents' | 'depth' = 'documents'): void {
   if (!existsSync(root)) return;
   const stat = lstatSync(root);
   if (stat.isSymbolicLink()) return;
@@ -66,18 +75,12 @@ function boundTree(root: string, budget = { entries: 0, bytes: 0 }): void {
     const handle = opendirSync(dir);
     try {
       for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-        if (++budget.entries > MAX_WALK_ENTRIES) throw new ServeLimitError('directory entry limit', `${MAX_WALK_ENTRIES} entries`, root, 'has more');
         if (entry.isSymbolicLink()) continue;
         const path = join(dir, entry.name);
         if (entry.isDirectory()) { visit(path, depth + 1); continue; }
-        // Index pages buffer only markdown and rounds.jsonl metadata; every
-        // other file is streamed or read on its own request, so only those
-        // count toward the walk.
-        if (!entry.isFile() || !(entry.name.endsWith('.md') || entry.name.endsWith('.jsonl'))) continue;
+        if (reads === 'depth' || !entry.isFile() || !(entry.name.endsWith('.md') || entry.name.endsWith('.jsonl'))) continue;
         const size = statSync(path).size;
         if (size > MAX_DOCUMENT_BYTES) throw new ServeLimitError('document size limit', `${MAX_DOCUMENT_BYTES} bytes`, path, `is ${size} bytes`);
-        budget.bytes += size;
-        if (budget.bytes > MAX_WALK_DOCUMENT_BYTES) throw new ServeLimitError('buffered document total limit', `${MAX_WALK_DOCUMENT_BYTES} bytes`, root, `holds more markdown and metadata than that`);
       }
     } finally { handle.closeSync(); }
   };
@@ -447,9 +450,8 @@ export function createDocsServer(o: ServerOpts): Server {
       const urlPath = (req.url ?? '').split('?')[0] ?? '';
       if (o.configError && urlPath !== '/__maestro') throw o.configError;
       const query = new URL(req.url ?? '', 'http://ignored').searchParams;
-      const boundRepoTrees = () => {
-        const budget = { entries: 0, bytes: 0 };
-        for (const dir of safeRepoDocsRoots(o.root, o.docsPaths ?? [])) boundTree(join(o.root, dir), budget);
+      const boundRepoTrees = (reads: 'documents' | 'depth') => {
+        for (const dir of safeRepoDocsRoots(o.root, o.docsPaths ?? [])) boundTree(join(o.root, dir), reads);
       };
       const signoffMatch = urlPath.match(/^\/signoff\/(.+)$/);
       if (req.method === 'POST' && signoffMatch) {
@@ -458,7 +460,7 @@ export function createDocsServer(o: ServerOpts): Server {
         if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
         let featureName: string;
         try { featureName = decodeURIComponent(signoffMatch[1]!); } catch { res.writeHead(400).end(); req.resume(); return; }
-        boundTree(docs);
+        boundTree(join(docs, 'prd'));
         const data = signoffData(o.root, featureName);
         if (!data) { res.writeHead(404).end(); req.resume(); return; }
         if (data.rows.some(row => row.userFacing) && readReadinessState(data.text).readiness !== 'Verified') { res.writeHead(409).end(); req.resume(); return; }
@@ -585,7 +587,9 @@ export function createDocsServer(o: ServerOpts): Server {
         return;
       }
       if (urlPath === '/') {
-        boundTree(docs);
+        // Reads every PRD and the stage docs of every feature.
+        boundTree(join(docs, 'prd'));
+        boundTree(join(docs, 'features'));
         const info = featureRoot(o.root, o.env);
         const refs = [...listPrds(o.root).flatMap(({ prd }) => { try { return [resolveRef(o.root, prd)]; } catch { return []; } }), ...listFeatures(o.root)];
         const entries = refs.map((ref) => {
@@ -612,7 +616,7 @@ export function createDocsServer(o: ServerOpts): Server {
       if (urlPath === '/docs') { res.writeHead(302, { Location: '/docs/' }).end(); return; }
       if (urlPath === '/docs/') {
         boundTree(docs);
-        boundRepoTrees();
+        boundRepoTrees('documents');
         const index = buildDocsIndex(o.root);
         const repoRows = o.docsPaths ? scanRepoDocs(o.root, o.docsPaths) : [];
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -630,8 +634,8 @@ export function createDocsServer(o: ServerOpts): Server {
           res.end(readBounded(path));
           return;
         }
-        boundRepoTrees();
-        const allRepo = scanRepoDocs(o.root, docsPaths).map((row) => row.relPath);
+        boundRepoTrees('depth');
+        const allRepo = listRepoDocPaths(o.root, docsPaths);
         const repoRoots = safeRepoDocsRoots(o.root, docsPaths);
         const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
         const rendered = renderMarkdown(readBounded(path), {
@@ -671,13 +675,12 @@ export function createDocsServer(o: ServerOpts): Server {
         // segment is checked individually so a traversal attempt still 404s.
         const validFile = (value: string): boolean => value.length > 0 && value.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..' && !seg.includes('\\') && !seg.includes('\0'));
         if (!file || !validFile(file) || !validToken(a) || !validToken(b)) { res.writeHead(404).end(); return; }
-        boundTree(join(docs, 'ux', slug));
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
         res.end(uxComparePage(slug, file, a!, b!));
         return;
       }
       if (req.method === 'GET' && signoffMatch) {
-        boundTree(docs);
+        boundTree(join(docs, 'prd'));
         let featureName: string;
         try { featureName = decodeURIComponent(signoffMatch[1]!); } catch { res.writeHead(404).end(); return; }
         const data = signoffData(o.root, featureName);
@@ -688,7 +691,7 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       const target = resolveServedPage(o.root, urlPath);
       if (target?.kind === 'mockup-index') {
-        boundTree(target.path);
+        boundTree(target.path, 'depth');
         const files = listRenderables(target.path).filter((file) =>
           resolveServedPage(o.root, `/mockups/${target.feature}/${file.split('/').map(encodeURIComponent).join('/')}`)?.kind === 'mockup');
         let ux = '';
@@ -723,13 +726,13 @@ export function createDocsServer(o: ServerOpts): Server {
           return;
         }
         const relPath = relative(docs, target.path).split(sep).join('/');
-        boundTree(docs);
-        const index = buildDocsIndex(o.root);
+        boundTree(docs, 'depth');
+        const allDocs = listDocPaths(o.root);
         const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
         const rendered = renderMarkdown(source, {
           resolveLink: (href) => { const resolved = resolveRelativeLink(dir, href); return resolved ? `/docs/${resolved}` : null; },
         });
-        const nav = renderDocsNav(breadcrumb('docs', relPath), siblings('docs', index.all, relPath), `${docUrl('docs', relPath)}?raw`);
+        const nav = renderDocsNav(breadcrumb('docs', relPath), siblings('docs', allDocs, relPath), `${docUrl('docs', relPath)}?raw`);
         const body = overlay(page(basename(target.path), nav + rendered));
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(body);
@@ -752,7 +755,6 @@ export function createDocsServer(o: ServerOpts): Server {
         return;
       }
       if (target?.kind === 'ux-file') {
-        boundTree(join(docs, 'ux', target.slug));
         if (target.extension === '.html' || target.extension === '.htm') {
           const paths = uxPaths(o.root, target.slug);
           const versions = existingVersions(paths.versions);
