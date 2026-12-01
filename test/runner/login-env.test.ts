@@ -83,3 +83,11 @@ test("#327: a profile that resets PATH keeps the resolved dirs first and the att
   const env = resolveLoginEnv(base(shell), worktree(root, "1.20.4"), { node: process.execPath });
   assert.equal(env.PATH, `${join(root, "wt-1.20.4")}/tools/1.20.4/bin:/usr/bin:/bin:/daemon/elixir-1.20.5/bin`);
 });
+
+test("#379: the login shell never changes a var the config's env: pinned", () => {
+  const root = tempDir("maestro-login-env-");
+  const shell = fakeShell(root, "MIX_ENV=dev; export MIX_ENV; OTHER=shell; export OTHER");
+  const env = resolveLoginEnv({ ...base(shell), MIX_ENV: "test", OTHER: "attempt" }, worktree(root, "1.20.4"), { node: process.execPath, keep: ["MIX_ENV"] });
+  assert.equal(env.MIX_ENV, "test");
+  assert.equal(env.OTHER, "shell");
+});

@@ -17,6 +17,7 @@ import type { PortProbe } from "../ports/probe.ts";
 import { pick, USAGE_WINDOW_MS } from "../routing/pick.ts";
 import { RoutingError } from "../routing/resolve.ts";
 import { runtimeFor, workerEnv } from "../runtimes/index.ts";
+import { PINNED_ENV } from "../runtimes/env.ts";
 import type { CommandSpec, Parsed, QueueGitPaths } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
@@ -386,6 +387,8 @@ export function buildAttempt(
     ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? ["setup" as const] : []),
     ...(role.prepare ?? []).map(() => "prepare" as const),
   ];
+  const configEnv = { ...place.tier.env, ...role.env };
+  const pinnedKeys = Object.keys(configEnv).filter((k) => !(cmd.env && k in cmd.env));
   const a: Attempt = {
     run_id: run.id,
     n,
@@ -393,7 +396,9 @@ export function buildAttempt(
     runtime: place.tier.runtime,
     model: place.model,
     argv: withPrepare(cmd.argv, prepareCommands, log_path, reused !== undefined ? undefined : testCommand, prepareKinds),
-    env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
+    // Config env (#379) lands after passthrough, tier then role; the runtime's own env stays last.
+    env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id),
+      ...configEnv, ...(pinnedKeys.length ? { [PINNED_ENV]: pinnedKeys.join(",") } : {}), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
     ...(loadThreshold !== undefined ? { load_threshold: loadThreshold } : {}),

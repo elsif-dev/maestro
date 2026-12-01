@@ -3,6 +3,9 @@ const ALLOWED = new Set([
   "MAESTRO_RUN_TOKEN", "MAESTRO_AGENT_EVENT",
 ]);
 
+/** Attempt env var listing, comma-separated, the vars the config's `env:` set (#379); the runner strips it before spawning. */
+export const PINNED_ENV = "MAESTRO_PINNED_ENV";
+
 /** The worker's env: an allowlist, never a scrub list. */
 export function workerEnv(base: Record<string, string>, passthrough: string[], runId: string): Record<string, string> {
   const extra = new Set(passthrough);

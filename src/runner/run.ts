@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { resolveLoginEnv } from "./login-env.ts";
+import { PINNED_ENV } from "../runtimes/env.ts";
 import { closeSync, existsSync, openSync, readFileSync, readSync, fstatSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -299,7 +300,10 @@ export async function runAttempt(o: RunOpts): Promise<number> {
 
   // Prepare and the worker resolve tools for the worktree they run in, as the worker's
   // own interactive shell does, not with the dispatcher's toolchain PATH (#327).
-  Object.assign(spawnEnv, resolveLoginEnv(spawnEnv, run.cwd, { node: process.execPath }));
+  // Vars the config's `env:` set (#379) keep their values; the marker itself never reaches the worker.
+  const pinned = (spawnEnv[PINNED_ENV] ?? "").split(",").filter(Boolean);
+  delete spawnEnv[PINNED_ENV];
+  Object.assign(spawnEnv, resolveLoginEnv(spawnEnv, run.cwd, { node: process.execPath, keep: pinned }));
   let child: ChildProcess;
   try {
     child = spawn(attempt.argv[0]!, attempt.argv.slice(1), {

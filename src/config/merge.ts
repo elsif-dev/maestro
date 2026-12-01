@@ -8,6 +8,12 @@ export function tierIndex(cfg: Pick<Config, "tiers">, name: string): number {
   return cfg.tiers.findIndex((t) => t.name === name);
 }
 
+/** `env:` in config.local.yml adds to and overrides config.yml's map key by key instead of replacing it (#379). */
+function mergedEnv(base: unknown, patch: unknown): Obj {
+  if (patch === undefined || !base || typeof base !== "object" || !patch || typeof patch !== "object") return {};
+  return { env: { ...(base as Obj), ...structuredClone(patch as Obj) } };
+}
+
 export function versionMismatch(base: Obj, local: Obj): string | undefined {
   if (local.version === undefined || local.version === base.version) return undefined;
   return `${LOCAL_FILE}: version: ${String(local.version)} does not match config.yml's ${String(base.version)}`;
@@ -45,7 +51,7 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
         err(`tiers.${name}`, "after/before can't move a tier config.yml already places; remove it to override fields");
         continue;
       }
-      tiers[at] = { ...tiers[at], ...fields };
+      tiers[at] = { ...tiers[at], ...fields, ...mergedEnv(tiers[at]?.env, fields.env) };
       continue;
     }
     if (after !== undefined && before !== undefined) {
@@ -73,7 +79,7 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
   if (local.roles) {
     const roles: Obj = { ...(merged.roles ?? {}) };
     for (const [name, patch] of Object.entries(local.roles as Obj)) {
-      const next: Obj = { ...(roles[name] ?? {}), ...structuredClone(patch) };
+      const next: Obj = { ...(roles[name] ?? {}), ...structuredClone(patch), ...mergedEnv(roles[name]?.env, (patch as Obj).env) };
       if (roles[name]) {
         if ("prompt" in patch && !("prompt_file" in patch)) delete next.prompt_file;
         if ("prompt_file" in patch && !("prompt" in patch)) delete next.prompt;

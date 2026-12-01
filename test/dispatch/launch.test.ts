@@ -128,3 +128,35 @@ test("F8 S10 throwing cores preserves an override and leaves absent override unk
   const { resolveLoadVerdict } = await import("../../src/lease/load-verdict.ts") as any;
   assert.equal(resolveLoadVerdict(true, 10, [], { at: 10, valid: false }).reason, "invalid_reading");
 });
+
+test("#379 tier env and role env reach the worker; the role wins on conflict; passthrough and runtime env stay in charge", () => {
+  const p = makeProject();
+  const base = p.ctx();
+  const role = { ...base.cfg.roles["ts-writer"]!, env: { SHARED: "role", ROLE_ONLY: "r", PASSED: "config" } };
+  const t0 = base.cfg.tiers.find(t => t.name === role.default_tier)!;
+  const tier = { ...t0, env: { SHARED: "tier", MIX_OS_CONCURRENCY_LOCK: "0" } };
+  const ctx = { ...base, env: { ...base.env, PASSED: "host" }, cfg: { ...base.cfg, env_passthrough: ["PASSED"] }, leaseDeps: deps(base.env) } as any;
+  const run = { id: "env-379", role: role.name, requested_tier: tier.name, label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 1, created_at: 1, status: "pending" as const };
+  p.store.insertRun(run);
+  const a = buildAttempt(ctx, run as any, 1, { tier, model: tier.models[0]! }, role, "brief") as any;
+  assert.equal(a.env.MIX_OS_CONCURRENCY_LOCK, "0");
+  assert.equal(a.env.ROLE_ONLY, "r");
+  assert.equal(a.env.SHARED, "role");
+  assert.equal(a.env.PASSED, "config");
+  assert.equal(a.env.MAESTRO_RUN_ID, "env-379");
+});
+
+test("#379 the attempt pins its config env keys for the runner, and only when there are any", () => {
+  const p = makeProject();
+  const base = p.ctx();
+  const r0 = base.cfg.roles["ts-writer"]!;
+  const t0 = base.cfg.tiers.find(t => t.name === r0.default_tier)!;
+  const ctx = { ...base, leaseDeps: deps(base.env) } as any;
+  const mk = (id: string) => { const run = { id, role: r0.name, requested_tier: t0.name, label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 1, created_at: 1, status: "pending" as const }; p.store.insertRun(run); return run as any; };
+  const pinned = buildAttempt(ctx, mk("pin-379"), 1, { tier: { ...t0, env: { B: "1" } }, model: t0.models[0]! }, { ...r0, env: { A: "2", B: "3" } }, "brief") as any;
+  assert.equal(pinned.env.MAESTRO_PINNED_ENV, "B,A");
+  const plain = buildAttempt(ctx, mk("plain-379"), 1, { tier: t0, model: t0.models[0]! }, r0, "brief") as any;
+  assert.equal("MAESTRO_PINNED_ENV" in plain.env, false);
+});

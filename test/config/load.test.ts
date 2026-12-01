@@ -718,3 +718,49 @@ test("S1: subscription budget config accepts supported positive windows and reje
     assert.ok(errors(BASE + `billing: {codex: {mode: subscription, budget: ${budget}}}\n`).some((e) => e.includes("billing.codex.budget")));
   }
 });
+
+// #379: per-tier / per-role worker env.
+const TIER_ENV = BASE.replace("    models: [local/x]\n", "    models: [local/x]\n    env: {MIX_OS_CONCURRENCY_LOCK: 0, SHARED: tier}\n");
+
+test("#379 env: tier and role env maps load, scalar values become strings", () => {
+  const cfg = loadConfig(repoWith(TIER_ENV.replace("    prompt: You explore.\n", "    prompt: You explore.\n    env: {SHARED: role, FLAG: true}\n")));
+  assert.deepEqual(cfg.tiers.find((t) => t.name === "free")?.env, { MIX_OS_CONCURRENCY_LOCK: "0", SHARED: "tier" });
+  assert.equal(cfg.tiers.find((t) => t.name === "sonnet")?.env, undefined);
+  assert.deepEqual(cfg.roles.explorer?.env, { SHARED: "role", FLAG: "true" });
+});
+
+test("#379 env: invalid and sandbox-weakening names are rejected", () => {
+  const roleEnv = (body: string) => errors(BASE.replace("    prompt: You explore.\n", `    prompt: You explore.\n    env: ${body}\n`));
+  assert.ok(roleEnv("{1BAD: x}").some((m) => /roles\.explorer\.env.*1BAD.*must match/.test(m)), JSON.stringify(roleEnv("{1BAD: x}")));
+  assert.ok(roleEnv('{"A-B": x}').some((m) => /A-B.*must match/.test(m)));
+  for (const name of ["MAESTRO_RUN_TOKEN", "PATH", "HOME", "LD_PRELOAD", "NODE_OPTIONS", "OPENCODE_CONFIG_CONTENT", "CLAUDE_CODE_SANDBOX", "CODEX_HOME", "IS_SANDBOX", "BASH_ENV", "ZDOTDIR", "ENV"]) {
+    const msgs = roleEnv(`{${name}: x}`);
+    assert.ok(msgs.some((m) => m.startsWith("config.yml: roles.explorer.env") && m.includes(`${name} is reserved`)), `${name}: ${JSON.stringify(msgs)}`);
+  }
+  const tierMsgs = errors(BASE.replace("    models: [local/x]\n", "    models: [local/x]\n    env: {PATH: /x}\n"));
+  assert.ok(tierMsgs.some((m) => m.includes("tiers.free.env.PATH") && m.includes("PATH is reserved")), JSON.stringify(tierMsgs));
+  assert.ok(roleEnv('{A: "x\\u0000y"}').some((m) => /NUL/.test(m)));
+  assert.ok(roleEnv("{A: [1]}").some((m) => /roles\.explorer\.env/.test(m)));
+});
+
+test("#379 env: credential-looking names are refused in config.yml but allowed in config.local.yml", () => {
+  for (const name of ["GH_TOKEN", "OPENAI_API_KEY", "DB_PASSWORD", "AWS_SECRET_ACCESS_KEY", "MY_AUTH", "NPM_CREDENTIALS"]) {
+    const msgs = errors(BASE.replace("    prompt: You explore.\n", `    prompt: You explore.\n    env: {${name}: x}\n`));
+    assert.ok(msgs.some((m) => m.startsWith("config.yml:") && m.includes(`${name} looks like a credential`)), `${name}: ${JSON.stringify(msgs)}`);
+  }
+  const tierMsgs = errors(BASE.replace("    models: [local/x]\n", "    models: [local/x]\n    env: {GH_TOKEN: x}\n"));
+  assert.ok(tierMsgs.some((m) => m.includes("GH_TOKEN looks like a credential")), JSON.stringify(tierMsgs));
+  const cfg = loadConfig(repoWith(BASE, "roles:\n  explorer:\n    env: {GH_TOKEN: x}\ntiers:\n  - name: free\n    env: {DB_PASSWORD: y}\n"));
+  assert.deepEqual(cfg.roles.explorer?.env, { GH_TOKEN: "x" });
+  assert.deepEqual(cfg.tiers[0]?.env, { DB_PASSWORD: "y" });
+  // config.local.yml still may not weaken the sandbox.
+  const local = errors(BASE, "roles:\n  explorer:\n    env: {MAESTRO_RUN_TOKEN: x}\n");
+  assert.ok(local.some((m) => m.startsWith("config.local.yml: roles.explorer.env") && m.includes("MAESTRO_RUN_TOKEN is reserved")), JSON.stringify(local));
+});
+
+test("#379 env: config.local.yml env merges key by key over config.yml", () => {
+  const committed = TIER_ENV.replace("    prompt: You explore.\n", "    prompt: You explore.\n    env: {A: one, B: two}\n");
+  const cfg = loadConfig(repoWith(committed, "roles:\n  explorer:\n    env: {B: local, C: three}\ntiers:\n  - name: free\n    env: {SHARED: local}\n"));
+  assert.deepEqual(cfg.roles.explorer?.env, { A: "one", B: "local", C: "three" });
+  assert.deepEqual(cfg.tiers[0]?.env, { MIX_OS_CONCURRENCY_LOCK: "0", SHARED: "local" });
+});
