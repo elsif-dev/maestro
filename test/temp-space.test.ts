@@ -292,3 +292,20 @@ test("the state guard fails a test that touches the user's real ~/.local/state/m
     assert.equal(process.exitCode, 1, "a hit must fail the test file even when the caller swallows the error");
   } finally { process.exitCode = exitCode; }
 });
+
+test("the state guard fails a test that touches the user's real ~/.maestro lease home (#374)", async () => {
+  const { realMaestroHome, isRealStatePath, unguarded } = await import("./state-guard.ts");
+  assert.equal(realMaestroHome, join(homedir(), ".maestro"));
+  assert.equal(isRealStatePath(join(realMaestroHome, "leases.db")), true);
+  assert.equal(isRealStatePath(realMaestroHome + "-other"), false);
+  assert.equal(isRealStatePath(leaseDbPath(process.env, homedir)), false, "the run's MAESTRO_HOME lease DB stays usable");
+  assert.equal(typeof unguarded.existsSync(join(realMaestroHome, `absent-${process.pid}`)), "boolean",
+    "a deliberate probe of the real home goes through the unguarded handle");
+  const exitCode = process.exitCode;
+  try {
+    assert.throws(() => existsSync(join(realMaestroHome, "leases.db")), /real Maestro state.*~\/\.maestro|#374/s);
+    const { stat } = await import("node:fs/promises");
+    await assert.rejects(stat(join(realMaestroHome, "controller-owner.secret")), /real Maestro state/);
+    assert.equal(process.exitCode, 1);
+  } finally { process.exitCode = exitCode; }
+});

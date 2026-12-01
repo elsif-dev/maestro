@@ -16,7 +16,7 @@ test("S23: the F7 migration appends after the bisect id and opens old stores", (
   const bisect = ids.indexOf("2026-11-19-merge-queue-bisect");
   assert.equal(ids.filter(id => id === "2026-11-19-merge-queue-member-removal").length, 1);
   assert.equal(ids[bisect + 1], "2026-11-19-merge-queue-member-removal");
-  assert.equal(BATCH_ENABLED, false);
+  assert.equal(BATCH_ENABLED, true);
 
   const db = new DatabaseSync(tmpDb());
   try {
@@ -81,6 +81,58 @@ test("F5 pushed SHA is included in the incident migration", () => {
     migrate(db);
     assert.equal(hasColumn(db, "merge_queue_batch_members", "pushed_sha"), true);
   } finally { db.close(); }
+});
+
+test("review fix: checks_pending_ms migration appends after member removal and the accumulated time survives a reopened store", () => {
+  const ids = migrations.map(m => m.id);
+  const removal = ids.indexOf("2026-11-19-merge-queue-member-removal");
+  const pending = ids.indexOf("2026-11-30-merge-queue-checks-pending-ms");
+  assert.notEqual(removal, -1);
+  assert.notEqual(pending, -1);
+  assert.ok(pending > removal, "the checks-pending-ms migration must append after member removal");
+  assert.equal(ids.filter(id => id === "2026-11-30-merge-queue-checks-pending-ms").length, 1);
+
+  const path = tmpDb();
+  let store: Store = openStore(path);
+  try {
+    const entry = store.mergeQueue.insert({ pr: 9001, branch: "b", worktree: "/w", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+    const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [entry.id], at: 1 });
+    assert.equal(store.mergeQueue.batches.readOpen({ id: batch.id })?.members[0]?.checks_pending_ms, 0, "a fresh member starts at 0");
+    assert.equal(store.mergeQueue.batches.addChecksPendingMs(batch.id, entry.id, 42, 2), true);
+    assert.equal(store.mergeQueue.batches.readOpen({ id: batch.id })?.members[0]?.checks_pending_ms, 42);
+    // A second window adds on top of the first.
+    assert.equal(store.mergeQueue.batches.addChecksPendingMs(batch.id, entry.id, 8, 3), true);
+    assert.equal(store.mergeQueue.batches.readOpen({ id: batch.id })?.members[0]?.checks_pending_ms, 50);
+  } finally { store.close(); }
+
+  store = openStore(path);
+  try {
+    const batches = store.mergeQueue.batches.listOpen();
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0]!.members[0]?.checks_pending_ms, 50, "the accumulated time must survive a reopened store");
+    assert.equal(store.mergeQueue.batches.resetChecksPendingMs(batches[0]!.id, batches[0]!.members[0]!.entry_id, 4), true);
+    assert.equal(store.mergeQueue.batches.readOpen({ id: batches[0]!.id })?.members[0]?.checks_pending_ms, 0);
+  } finally { store.close(); }
+});
+
+test("review fix: commitRestack resets checks_pending_ms together with head_sha", () => {
+  const path = tmpDb();
+  const store: Store = openStore(path);
+  try {
+    const a = store.mergeQueue.insert({ pr: 9201, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+    const b = store.mergeQueue.insert({ pr: 9202, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 1 });
+    const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 1 });
+    assert.equal(store.mergeQueue.batches.addChecksPendingMs(batch.id, a.id, 1234, 2), true);
+    assert.equal(store.mergeQueue.batches.recordHead(batch.id, a.id, "head-a", 2), true);
+    assert.equal(store.mergeQueue.batches.commitRestack(batch.id, "base", "base-2", [
+      { entry_id: a.id, expected_tree: "tree-a2", merged_diff_id: "diff-a" },
+      { entry_id: b.id, expected_tree: "tree-b2", merged_diff_id: "diff-b" },
+    ], [], 3, false), true);
+    const after = store.mergeQueue.batches.readOpen({ id: batch.id });
+    assert.equal(after?.members.find(m => m.entry_id === a.id)?.checks_pending_ms, 0,
+      "a restack must clear the accumulated poll time together with the head it invalidates");
+    assert.equal(after?.members.find(m => m.entry_id === a.id)?.head_sha, undefined);
+  } finally { store.close(); }
 });
 
 test("F6: bisect migration is append-only and leaves leases.db unchanged", () => {

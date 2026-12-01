@@ -2,6 +2,7 @@ import type { MergeResult } from "../pr/merge.ts";
 import type { Gate, GateName } from "../pr/gates.ts";
 import type { MergeQueueBatch, QueueEntry, Store } from "../store/store.ts";
 import type { MergedDiffPort } from "./merged-diff.ts";
+import type { Check } from "../pr/checks.ts";
 
 export type { MergeResult, Gate, GateName };
 
@@ -75,13 +76,13 @@ export interface StackBoundary<Entry = { id: number; branch: string; worktree: s
 
 export type BatchMergeResult =
   | { kind: "closed" }
-  | { kind: "handoff"; reason: "not_green" | "precondition" | "gate_refused" | "external_move" | "read_error" }
+  | { kind: "handoff"; reason: "not_green" | "precondition" | "gate_refused" | "external_move" | "read_error" | "checks_pending" }
   | { kind: "stop"; reason: "pending_comparison" | "confirmed_mismatch" | "uncertain_merge" };
 
 export type MergeStackResult =
   | { kind: "merged" }
   | { kind: "closed" }
-  | { kind: "handoff"; reason: "precondition" | "external_move" | "gate_refused" | "read_error" }
+  | { kind: "handoff"; reason: "precondition" | "external_move" | "gate_refused" | "read_error" | "checks_pending" }
   | { kind: "stop"; reason: "confirmed_mismatch" | "pending_comparison" | "uncertain_merge" };
 
 export interface MergeBoundary {
@@ -107,6 +108,14 @@ export interface BatchMergeDeps {
   headManifest: HeadManifest;
   // Injection seam for Task 5's restackSurvivors in no-network batch tests.
   restackSurvivors?: (batchId: number, newBaseTree: string) => { expectedTrees: { entry_id: number; expected_tree: string }[] };
+  memberChecks?: (entry: QueueEntry) => Promise<readonly Check[]>;
+  checkPoll?: {
+    boundMs?: number;
+    intervalMs?: number;
+    deadlineAt?: number;
+    appearMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  };
 }
 
 export interface HeadManifest {

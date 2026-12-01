@@ -703,7 +703,8 @@ for (const runtime of ["claude", "codex", "opencode"] as const) {
 
 test("under none, no agent calls are made", async () => {
   const s = setup({ sleep: 50 });
-  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: {} });
+  // An empty env would make the runner's lease snapshot read the user's live ~/.maestro (#374).
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: { MAESTRO_HOME: s.dir } });
   assert.equal(code, 0);
   assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 0);
 });

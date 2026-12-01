@@ -55,10 +55,10 @@ test("F9 S6: assignBatches is one entry per window and projected- does not colli
 
   for (const batchSize of [4, 8]) {
     const three = assignBatches([{ id: 1 }, { id: 2 }, { id: 3 }], batchSize);
-    assert.deepEqual(three.order, ["projected-1", "projected-2", "projected-3"]);
+    assert.deepEqual(three.order, ["projected-1"]);
     assert.equal(three.keyByEntryId.get(1), "projected-1");
-    assert.equal(three.keyByEntryId.get(2), "projected-2");
-    assert.equal(three.keyByEntryId.get(3), "projected-3");
+    assert.equal(three.keyByEntryId.get(2), "projected-1");
+    assert.equal(three.keyByEntryId.get(3), "projected-1");
   }
 
   const claimed = assignBatches([
