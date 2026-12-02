@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { GIT_MAX_BUFFER } from "../worktree/worktree.ts";
 
 export type CombinedDiffBoundary = {
   combinedDiffPaths(baseTree: string, tipTree: string, stackCwd: string): readonly string[];
@@ -16,6 +17,7 @@ export function stackTipTree(stackCwd: string): string {
     tree = execFileSync("git", ["rev-parse", "--verify", "HEAD^{tree}"], {
       cwd: stackCwd,
       encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch (error) {
@@ -34,6 +36,7 @@ export function combinedDiffPaths(baseTree: string, tipTree: string, stackCwd: s
     output = execFileSync("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", baseTree, tipTree], {
       cwd: stackCwd,
       encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {

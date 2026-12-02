@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { dispatch as launch, QUEUE_CHILD_TAG, resolveQueueGitPaths, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
 import { stop as stopRuns } from "../dispatch/stop.ts";
@@ -580,7 +580,16 @@ function cleanupClosedStacks(ctx: Ctx, deps: DriverDeps, writeLine: (line: strin
     if (stat.isSymbolicLink()) continue;
     try {
       if (realpathSync(path) !== canonicalPath(batchId, ctx.cfg.mainCheckout)) continue;
-      worktreeGit(ctx.cfg.mainCheckout, ctx.env, "worktree", "remove", path);
+      try {
+        worktreeGit(ctx.cfg.mainCheckout, ctx.env, "worktree", "remove", path);
+      } catch (error) {
+        // A closed batch can leave its canonical directory behind with build artifacts but no
+        // `.git` entry: git has already forgotten it as a worktree, so `worktree remove` cannot
+        // remove it. Prune the stale registration and delete the plain directory instead.
+        if (existsSync(join(path, ".git"))) throw error;
+        worktreeGit(ctx.cfg.mainCheckout, ctx.env, "worktree", "prune");
+        rmSync(path, { recursive: true, force: true });
+      }
     } catch (error) { writeLine(`[STACK CLEANUP] batch ${batchId}: ${String(error)}`); }
   }
 }

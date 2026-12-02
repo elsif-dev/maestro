@@ -8,6 +8,10 @@ export class WorktreeError extends Error {
   status?: number;
 }
 
+// Git diffs and history scans can far exceed execFileSync's 1 MiB default (see
+// HISTORY_SCAN_MAX_BUFFER in feature/history.ts from #390).
+export const GIT_MAX_BUFFER = 512 * 1024 * 1024;
+
 export type Worktree = { path: string; branch: string; base: string; links: string[] };
 
 export const worktreePath = (main: string, runId: string): string => join(main, ".maestro", "worktrees", runId);
@@ -18,7 +22,7 @@ export function namedWorktreePath(main: string, branch: string): string {
 
 export function git(checkout: string, env: Record<string, string>, ...args: string[]): string {
   try {
-    return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch (error) {
     const failure = error as { stderr?: string | Buffer; status?: number; code?: string; message?: string };
     const wrapped = new WorktreeError(String(failure.stderr ?? "").trim() || failure.message || failure.code || `git exited with status ${failure.status ?? "unknown"}`);
@@ -34,7 +38,7 @@ export function fetchOrigin(checkout: string, env: Record<string, string>, mainR
 
 export function gitWithInput(checkout: string, env: Record<string, string>, input: string, ...args: string[]): string {
   try {
-    return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+    return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", input, maxBuffer: GIT_MAX_BUFFER, stdio: ["pipe", "pipe", "pipe"] }).trim();
   } catch (error) {
     const failure = error as { stderr?: string | Buffer; status?: number; code?: string; message?: string };
     const wrapped = new WorktreeError(String(failure.stderr ?? "").trim() || failure.message || failure.code || `git exited with status ${failure.status ?? "unknown"}`);

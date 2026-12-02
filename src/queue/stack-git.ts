@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { dirname, join, resolve } from "node:path";
 import type { StackBoundary, StackApplyResult } from "./boundaries.ts";
 import { isEmptyStub } from "../runtimes/claude-stubs.ts";
-import { git as worktreeGit } from "../worktree/worktree.ts";
+import { GIT_MAX_BUFFER, git as worktreeGit } from "../worktree/worktree.ts";
 
 type Entry = { id: number; branch: string; worktree: string; sourceSha?: string };
 type Options = { repo: string; mainRef: string; currentRun: { id: string; emptySandboxStubs: string[] }; env?: Record<string, string> };
@@ -31,7 +31,7 @@ export async function pushStackHead(repo: string, branch: string, commit: string
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"],
   }).trimEnd();
 }
 
