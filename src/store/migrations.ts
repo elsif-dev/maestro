@@ -686,6 +686,15 @@ export const migrations: Migration[] = [
       ALTER TABLE merge_queue_batch_members ADD COLUMN checks_pending_ms INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    // #413: what the driver waits on outside a queue run (a batch member's PR checks), so a
+    // busy driver's health names it instead of "no live queue run found".
+    id: "2026-12-02-merge-queue-lock-waiting-on",
+    sql: `
+      ALTER TABLE merge_queue_lock ADD COLUMN waiting_on TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN waiting_since INTEGER;
+    `,
+  },
 ];
 
 /**

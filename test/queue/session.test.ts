@@ -7,7 +7,7 @@ import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
 import { claimNext, enqueueEntry, transition } from "../../src/queue/queue.ts";
-import { DRIVER_STALE_HEARTBEAT_MS, driverSelf, ensureQueueDriver, queueDriverHealth, runQueueDriver } from "../../src/queue/driver.ts";
+import { DRIVER_STALE_HEARTBEAT_MS, driverSelf, ensureQueueDriver, queueDriverHealth, recordCheckWait, runQueueDriver } from "../../src/queue/driver.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
@@ -156,6 +156,33 @@ test("repeated drains without progress stall durably and waiters cannot relaunch
   assert.equal((await queueDriverHealth(ctx, fake)).state, "stalled");
   assert.equal((await ensureQueueDriver(ctx, fake, { restartStalled: true })).status, "started");
   assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, undefined);
+});
+
+test("#413: a check-poll wait refreshes the heartbeat and busy health names the PR it waits on", async t => {
+  const project = makeProject(); const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.insert({ pr: 44, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "integrating", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "drv", generation: 3, state: "running", heartbeat_at: queue.clock.now(), driver_pid: 41, driver_start: "start" });
+  const since = queue.clock.now();
+  queue.clock.advance(DRIVER_STALE_HEARTBEAT_MS - 1);
+  const onWait = recordCheckWait(ctx, "drv", 3);
+  onWait({ pr: 44, since });
+  assert.equal(queue.store.mergeQueue.lock()?.heartbeat_at, queue.clock.now(), "each poll refreshes the heartbeat");
+  assert.equal((await queueDriverHealth(ctx, deps({ processAlive: async () => true }))).state, "running");
+  // A checks read that hangs leaves the heartbeat stale; health names the wait, not "no live queue run".
+  queue.clock.advance(DRIVER_STALE_HEARTBEAT_MS + 1);
+  const busy = await queueDriverHealth(ctx, deps({ processAlive: async () => true }));
+  assert.equal(busy.state, "busy");
+  assert.match(busy.reason ?? "", /waiting on checks for PR #44 \(20m\)/);
+  assert.doesNotMatch(busy.reason ?? "", /no live queue run/);
+  onWait(undefined);
+  const cleared = queue.store.mergeQueue.lock();
+  assert.equal(cleared?.waiting_on, undefined);
+  assert.equal(cleared?.waiting_since, undefined);
+  // Another generation's poll never writes this lock.
+  recordCheckWait(ctx, "drv", 2)({ pr: 45, since });
+  assert.equal(queue.store.mergeQueue.lock()?.waiting_on, undefined);
 });
 
 test("pane check error preserves proven process death", async t => {

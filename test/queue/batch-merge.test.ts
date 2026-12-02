@@ -976,6 +976,25 @@ test("S12: checks still pending at the poll bound hand off without touching any 
   assert.ok(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }), "the open batch remains for the continuation");
 });
 
+test("#413: the check poll reports each wait on a member's checks and clears it when the poll ends", async t => {
+  const x = fixture(t, 1);
+  let now = x.deps.clock.now();
+  const startedAt = now;
+  const waits: ({ pr: number; since: number } | undefined)[] = [];
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs: 2_000, intervalMs: 1_000, appearMs: 0, deadlineAt: now + 120 * 60 * 1000,
+      sleep: async (ms: number) => { now += ms; }, onWait: (wait: { pr: number; since: number } | undefined) => { waits.push(wait); } },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  assert.deepEqual(await mergeBatch(x.batch, deps), { kind: "handoff", reason: "checks_pending" });
+  const pr = x.entries[0]!.pr;
+  assert.ok(waits.length >= 3, `one report per poll, got ${waits.length}`);
+  assert.deepEqual(waits.slice(0, -1), waits.slice(0, -1).map(() => ({ pr, since: startedAt })));
+  assert.equal(waits.at(-1), undefined, "the wait is cleared once the poll ends");
+});
+
 test("S13: a deadline reached during the check poll hands off checks_pending even with poll-bound time left", async t => {
   const x = fixture(t, 1);
   let now = x.deps.clock.now();

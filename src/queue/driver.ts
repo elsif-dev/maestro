@@ -407,7 +407,9 @@ function busyReason(ctx: Ctx, lock: QueueLock, heartbeatAge: number): string {
   const live = ctx.store.listRuns({ active: true })
     .filter(run => (run.id === lock.run_id || run.tags.queue_batch_id !== undefined) && runInFlight(ctx.store, run.id))
     .map(run => run.id);
-  const waiting = live.length ? `waiting on run ${live.join(", ")}` : "no live queue run found; check the queue tab/log";
+  const waiting = live.length ? `waiting on run ${live.join(", ")}`
+    : lock.waiting_on ? `${lock.waiting_on} (${Math.floor(Math.max(0, ctx.now() - (lock.waiting_since ?? ctx.now())) / 60_000)}m)`
+    : "no live queue run found; check the queue tab/log";
   return `driver busy (${waiting}): heartbeat ${heartbeatAge}ms old for live pid ${lock.driver_pid}`;
 }
 
@@ -670,6 +672,20 @@ function beat(ctx: Ctx, driverId: string, generation: number): void {
   });
 }
 
+/**
+ * The check-poll hook for a takeover's batch merge. Polling a member's PR checks runs outside any
+ * queue run for up to CHECK_POLL_BOUND_MS, so each poll refreshes the heartbeat and records the
+ * PR it waits on; a hung checks read then reads as busy on that PR, not on no run at all (#413).
+ */
+export function recordCheckWait(ctx: Ctx, driverId: string, generation: number): (wait: { pr: number; since: number } | undefined) => void {
+  return wait => ctx.store.tx(() => {
+    const current = ctx.store.mergeQueue.lock();
+    if (current?.driver_id !== driverId || current.generation !== generation) return;
+    ctx.store.mergeQueue.setLock({ ...current, heartbeat_at: ctx.now(),
+      waiting_on: wait ? `waiting on checks for PR #${wait.pr}` : undefined, waiting_since: wait?.since });
+  });
+}
+
 /** Deps whose `wait` and `sleep` refresh the heartbeat after each poll. */
 function withHeartbeat(ctx: Ctx, deps: DriverDeps, driverId: string, generation: number): DriverDeps {
   return {
@@ -761,6 +777,7 @@ async function takeOverBisect(
         deadlineAt,
         intervalMs: ctx.cfg.pr.interval_s * 1000,
         appearMs: ctx.cfg.pr.appear_s * 1000,
+        onWait: recordCheckWait(ctx, driverId, generation),
       },
     };
     prepared = { stack, headManifest, mergeDeps };

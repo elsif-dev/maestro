@@ -181,7 +181,7 @@ export function canonicalQaResult(qa: ClassifiedQa): string {
   if (qa.class === "inconclusive") return JSON.stringify({ class: qa.class, reason: qa.reason });
   return JSON.stringify({ class: qa.class, tests_run: qa.tests_run, failures: qa.failures, failure_names: qa.failure_names });
 }
-export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number; generation?: number; state?: "legacy" | "launching" | "running"; driver_id?: string; driver_pid?: number; driver_start?: string; run_id?: string; pane_ref?: unknown; launch_at?: number; run_allowlist?: string[]; empty_seen_at?: number; stalled_reason?: string; stalled_at?: number };
+export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number; generation?: number; state?: "legacy" | "launching" | "running"; driver_id?: string; driver_pid?: number; driver_start?: string; run_id?: string; pane_ref?: unknown; launch_at?: number; run_allowlist?: string[]; empty_seen_at?: number; stalled_reason?: string; stalled_at?: number; waiting_on?: string; waiting_since?: number };
 export type SessionState = "kicked_off" | "finalizing" | "partial" | "finalized";
 export type SessionMarker = { id: number; mainSha: string; startedAt: number; finishedAt?: number; state: SessionState; prepareSeq: number };
 export type SessionPreparedWorktree = { path: string; branch: string; issue?: string; status: string; pane?: unknown };
