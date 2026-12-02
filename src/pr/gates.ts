@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, matchesGlob, relative } from "node:path";
 import type { Config } from "../config/schema.ts";
 import { parseDoc } from "../feature/doc.ts";
@@ -7,6 +7,7 @@ import type { FeatureRef } from "../feature/ref.ts";
 import { branchSignoffPath, readReadiness, readinessProblems, readReadinessState, scenarios, readSignoff } from "../feature/signoff.ts";
 import { deriveStage } from "../feature/stage.ts";
 import { gateReaderFromStore } from "../feature/ux-gate.ts";
+import { gitPatchId } from "../queue/merged-diff.ts";
 import type { Store, Run, Attempt } from "../store/store.ts";
 import type { IssueTracker as Tracker } from "../tracker/tracker.ts";
 import { judge } from "./checks.ts";
@@ -111,7 +112,38 @@ export function classifyReviewerResult(result: unknown): "approve" | "inconclusi
   return "changes";
 }
 
-function reviewed(d: GateDeps, worktree: string, tree: string): Pick<Gate, "ok" | "detail"> {
+function sameDir(a: string, b: string): boolean {
+  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  return real(a) === real(b);
+}
+
+/** The patch-id of `commit` against its first parent: the change that commit adds on top of its base. */
+function ownPatchId(d: GateDeps, worktree: string, commit: string): string | undefined {
+  try {
+    const rev = (spec: string) => execFileSync("git", ["-C", worktree, "rev-parse", "--verify", spec], { encoding: "utf8", env: d.env, stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return gitPatchId(worktree, d.env, rev(`${commit}^1^{tree}`), rev(`${commit}^{tree}`));
+  } catch { return undefined; }
+}
+
+/**
+ * A merge-queue restack moves a batch member onto a new base and keeps its reviewer when the
+ * member's own diff is unchanged (#412). The approval carries to the restacked head only when an
+ * open batch still holds that reviewer for this PR, recorded this head at this tree, and the
+ * reviewed stack commit and the head add the same patch on top of their first parents.
+ */
+function carriedByRestack(d: GateDeps, worktree: string, pr: number, head: string, tree: string, run: Run, attempt: Attempt): boolean {
+  if (!attempt.head || !head) return false;
+  const member = d.store.mergeQueue.batches.listOpen().flatMap(batch => batch.members).find(row => {
+    if (row.removed_at !== undefined || row.review_run_id !== run.id) return false;
+    const entry = d.store.mergeQueue.get(row.entry_id);
+    return entry?.pr === pr && sameDir(entry.worktree, worktree);
+  });
+  if (!member || member.head_sha !== head || member.expected_tree !== tree) return false;
+  const reviewedId = ownPatchId(d, worktree, attempt.head);
+  return reviewedId !== undefined && reviewedId === ownPatchId(d, worktree, head);
+}
+
+function reviewed(d: GateDeps, worktree: string, pr: number, head: string, tree: string): Pick<Gate, "ok" | "detail"> {
   const attempts: { run: Run; attempt: Attempt }[] = [];
   for (const run of d.store.listRuns({})) {
     if (run.role !== "reviewer" || run.concluded_at === undefined) continue;
@@ -122,8 +154,13 @@ function reviewed(d: GateDeps, worktree: string, tree: string): Pick<Gate, "ok" 
   if (!attempts.length) return fail("no reviewer run in this worktree");
   const { run, attempt } = attempts.sort((a, b) => b.attempt.ended_at! - a.attempt.ended_at!)[0]!;
   if (!attempt.tree) return fail("no reviewed tree recorded");
-  if (attempt.tree !== tree) return fail(`reviewer approved tree ${short(attempt.tree)}, head tree is ${short(tree)}`);
   const result = (run.report as { result?: unknown } | undefined)?.result;
+  if (attempt.tree !== tree) {
+    if (reviewerVerdict(result) && carriedByRestack(d, worktree, pr, head, tree, run, attempt)) {
+      return pass(`reviewer approved tree ${short(attempt.tree)}; the merge queue restack kept the same member diff`);
+    }
+    return fail(`reviewer approved tree ${short(attempt.tree)}, head tree is ${short(tree)}`);
+  }
   return reviewerVerdict(result) ? pass("reviewer approved this tree") : fail("reviewer verdict is not approve");
 }
 
@@ -202,7 +239,7 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
   });
   await add("reviewer", () => {
     if (treeError) throw treeError;
-    return reviewed(d, o.worktree, tree);
+    return reviewed(d, o.worktree, o.pr, head, tree);
   });
   if (kind !== "backend") await add("signoff", () => {
     const path = d.feature?.ref.folder ? join(d.feature.root, d.feature.ref.folder, "signoff.md") : branchPath;
