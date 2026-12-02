@@ -18,13 +18,22 @@ function repo() {
   return { root, base, env, git };
 }
 
-test("git preserves the cause when stdout overflows and stderr is empty", () => {
+test("git returns more than 1 MiB of stdout instead of throwing ENOBUFS", () => {
   const { root, env, git: rawGit } = repo();
-  writeFileSync(join(root, "large.txt"), "x".repeat(2 * 1024 * 1024));
+  const size = 3 * 1024 * 1024;
+  writeFileSync(join(root, "large.txt"), "x".repeat(size));
   rawGit(root, "add", "large.txt");
-  rawGit(root, "commit", "-qm", "large file");
-  assert.throws(() => git(root, env, "show", "HEAD:large.txt"), (error: unknown) =>
-    error instanceof WorktreeError && /ENOBUFS|maxBuffer/i.test(error.message));
+  rawGit(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "large file");
+  const blob = rawGit(root, "rev-parse", "HEAD:large.txt");
+  assert.equal(git(root, env, "cat-file", "-p", blob).length, size);
+});
+
+test("git preserves the cause when a command fails with empty stderr", () => {
+  const { root, env } = repo();
+  writeFileSync(join(root, "initial.txt"), "changed");
+  assert.throws(() => git(root, env, "diff", "--quiet"), (error: unknown) =>
+    error instanceof WorktreeError && error.status === 1,
+  );
 });
 
 test("addWorktree makes maestro/<id> at base", () => {

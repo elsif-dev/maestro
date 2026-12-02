@@ -1959,6 +1959,40 @@ test("stack cleanup also runs on the path where the driver exits because the que
   } finally { f.close(); p.store.close(); }
 });
 
+test("stack cleanup removes a closed stack directory that is no longer a git worktree", async () => {
+  const p = makeProject();
+  const f = createFakeDrain();
+  const now = 1_700_000_000_000;
+  const lines: string[] = [];
+  try {
+    const a = f.store.mergeQueue.insert(queueRow(997, "testing", p.root, 1));
+    const b = f.store.mergeQueue.insert(queueRow(998, "testing", p.root, 2));
+    const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    const stackPath = canonicalPath(batch.id, p.root);
+    mkdirSync(join(stackPath, "_build"), { recursive: true });
+    writeFileSync(join(stackPath, "_build", "artifact"), "left behind");
+    assert.equal(f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: "base", updated_at: 4 }), true);
+    // The production leftover: git no longer knows this path as a worktree (no `.git` entry), so
+    // `git worktree remove` fails with "is not a working tree".
+    assert.equal(existsSync(join(stackPath, ".git")), false);
+    f.store.mergeQueue.setLock({ driver_id: "s19-stale-stack", generation: 1, state: "launching", heartbeat_at: now } as never);
+    await runQueueDriver(bind(p, f, () => now), { driverId: "s19-stale-stack" }, {
+      dispatch: async () => ({ run_id: "gen-run" }),
+      wait: async () => {
+        transition(f.store, now, a.pr, "failed", { reason: "settled" });
+        transition(f.store, now, b.pr, "failed", { reason: "settled" });
+        assert.equal(f.store.mergeQueue.batches.closeSettled(batch.id, now), true);
+        return { reports: [{ run_id: "gen-run", status: "done" }], pending: [] };
+      },
+      sleep: async () => {},
+      out: (line: string) => { lines.push(line); },
+    } as never);
+    assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id }), undefined, "the batch is closed");
+    assert.equal(existsSync(stackPath), false, "the stale canonical stack directory is removed");
+    assert.equal(lines.some(line => line.includes("[STACK CLEANUP]")), false, "an unregistered leftover is not a failed removal");
+  } finally { f.close(); p.store.close(); }
+});
+
 test("continuation keeps status/wait JSON keys stable with batching enabled", async () => {
   const p = makeProject();
   const f = createFakeDrain();
