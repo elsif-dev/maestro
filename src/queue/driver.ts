@@ -24,7 +24,7 @@ import { addStackToRunAllowlist, canonicalPath } from "./stack.ts";
 import { dispatchRetest } from "./retest-dispatch.ts";
 import { gitMergedDiff, type MergedDiffPort } from "./merged-diff.ts";
 import { removeMemberAndRetest, reviewerRejection, type RemovalDeps, type RemovalOutcome } from "./member-removal.ts";
-import { createStackGitBoundary, StackNotReadyError } from "./stack-git.ts";
+import { createStackGitBoundary, stackCommitAt, StackNotReadyError } from "./stack-git.ts";
 import { realRedReason } from "./verdict.ts";
 import { LAUNCH_LEASE_MS } from "./session.ts";
 import { continueBatch } from "./continuation.ts";
@@ -1194,6 +1194,16 @@ async function drainReviewerRemovals(
       reviewerBrief: entryId => {
         const entry = ctx.store.mergeQueue.get(entryId);
         return `Review PR #${entry?.pr ?? entryId} after the batch was restacked.`;
+      },
+      memberStackCommit: (survivorIndex, survivorCount) => {
+        try {
+          const base = worktreeGit(path, ctx.env, "rev-parse", "--verify", `HEAD~${survivorCount}`);
+          return stackCommitAt(path, base, survivorIndex, ctx.env);
+        } catch { return undefined; }
+      },
+      stackFirstParent: commit => {
+        try { return worktreeGit(path, ctx.env, "rev-parse", "--verify", `${commit}^1`); }
+        catch { return undefined; }
       },
       dispatch: req => deps.dispatch(ctx, {
         role: req.role, brief: req.brief, cwd: req.cwd, detach: true, worktree: false,

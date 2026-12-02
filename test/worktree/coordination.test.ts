@@ -60,6 +60,8 @@ test("S44 coordination polls durable queue outcomes after enqueue", () => {
   assert.match(result, /merge_queue_enqueue/);
   assert.match(result, /merge_queue_wait\s*\{pr: <number>\}/);
   assert.match(result, /while it returns\s+`pending`, call it again/);
+  assert.match(result, /merge_queue_wait.*stacked_head/s);
+  assert.match(result, /stacked_head.*do not commit or push/s);
   assert.match(result, /manual command.*tell your user to run it/i);
   assert.match(result, /merged.*merge_sha.*bounced.*reason.*next step.*failed.*reason.*dequeued/s);
   assert.doesNotMatch(result, /until the queue messages you/i);
