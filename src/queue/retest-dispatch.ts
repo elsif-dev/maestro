@@ -67,12 +67,19 @@ export function reviewerBriefWithStackScope(brief: string, scope: StackedReviewS
 \`origin/main...HEAD\` in this worktree also contains earlier batch members' changes, which are reviewed separately. This member's stack commit is \`${scope.head}\`; its first parent is \`${parent}\`. Review only this member's own delta with \`git -C ${scope.cwd} diff ${parent} ${scope.head}\`; findings outside that range must not block.${source}`;
 }
 
-/** Used when the member's stack commit cannot be resolved, so only the diff range is named. */
-export function reviewerBriefWithFallbackScope(brief: string): string {
+/**
+ * Used when the member's stack commit cannot be resolved. A member whose stacked head was pushed
+ * always has a source SHA, its pre-stack branch head, so the review targets that; with none, no
+ * head was pushed and HEAD is still the member's own branch.
+ */
+export function reviewerBriefWithFallbackScope(brief: string, scope: { cwd: string; sourceSha?: string | undefined }): string {
+  const target = scope.sourceSha
+    ? `This PR's branch may hold a stacked batch head, so \`origin/main...HEAD\` can contain other batch members' changes, which are reviewed separately. Its pre-stack source commit is \`${scope.sourceSha}\`. Review only`
+    : "Review only";
   return `${brief}
 
 ## Review scope
-\`origin/main...HEAD\` in this worktree may also contain other batch members' changes, which are reviewed separately. Review only this PR's own commits: use \`git log origin/main..HEAD\` and the PR's own changes; findings outside that range must not block.`;
+${target} this member's own change with \`git -C ${scope.cwd} diff origin/main...${scope.sourceSha ?? "HEAD"}\`; findings outside that range must not block.`;
 }
 
 export type RetestDeps = {
@@ -129,14 +136,10 @@ export async function dispatchRetest(batch: MergeQueueBatch, deps: RetestDeps): 
   for (const reviewer of reviewers) {
     const base = deps.reviewerBrief(reviewer.entryId);
     const commit = deps.memberStackCommit?.(reviewer.survivorIndex, survivorIds.length);
+    const sourceSha = deps.store.mergeQueue.batches.sourceShaOf(current.id, reviewer.entryId);
     const brief = commit
-      ? reviewerBriefWithStackScope(base, {
-        cwd: reviewer.cwd,
-        head: commit,
-        sourceSha: deps.store.mergeQueue.batches.sourceShaOf(current.id, reviewer.entryId),
-        firstParent: deps.stackFirstParent,
-      })
-      : reviewerBriefWithFallbackScope(base);
+      ? reviewerBriefWithStackScope(base, { cwd: reviewer.cwd, head: commit, sourceSha, firstParent: deps.stackFirstParent })
+      : reviewerBriefWithFallbackScope(base, { cwd: reviewer.cwd, sourceSha });
     const result = await deps.dispatch(batchReviewerDispatchOptions({
       brief, cwd: reviewer.cwd, generationRunId: deps.generationRunId, tags,
     }));

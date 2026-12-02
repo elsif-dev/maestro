@@ -7,7 +7,7 @@ import { tempDir } from "../helpers/tmp.ts";
 import type { MergeQueueBatch } from "../../src/store/store.ts";
 import type { BatchMergeDeps, MergeBoundary } from "../../src/queue/boundaries.ts";
 import { mergeStack } from "../../src/queue/batch-merge.ts";
-import { batchAttemptFingerprint } from "../../src/queue/retest-dispatch.ts";
+import { batchAttemptFingerprint, reviewerBriefWithFallbackScope } from "../../src/queue/retest-dispatch.ts";
 
 type F7Batch = MergeQueueBatch & { needs_retest?: number; removal_entry_id?: number };
 function f7Batch(batch: MergeQueueBatch | undefined): F7Batch {
@@ -323,13 +323,23 @@ test("#400: dispatchRetest falls back to a generic scope sentence when the stack
   const dispatchRetest = await loadDispatchRetest();
   x.f.scriptQa({ tests_run: 1, failures: 0 });
   x.f.scriptReviewer("approve");
+  const source = x.f.store.mergeQueue.batches.sourceShaOf(afterRemoval.id, changed.id) ?? "source-sha-400-fallback";
+  if (source === "source-sha-400-fallback") assert.equal(x.f.store.mergeQueue.batches.recordSourceSha(afterRemoval.id, changed.id, source, 7), true);
   await dispatchRetest(afterRemoval, { ...retestDeps(x), memberStackCommit: () => undefined });
   assert.equal(x.f.dispatchCount("reviewer"), 1);
   const reviewerCall = x.f.calls.find(c => c.role === "reviewer");
   assert.equal(reviewerCall?.cwd, changed.worktree);
-  assert.match(reviewerCall?.brief ?? "", /## Review scope/);
-  assert.match(reviewerCall?.brief ?? "", /origin\/main\.\.\.HEAD/);
-  assert.match(reviewerCall?.brief ?? "", /git log origin\/main\.\.HEAD/);
+  const brief = reviewerCall?.brief ?? "";
+  assert.match(brief, /## Review scope/);
+  assert.ok(brief.includes(`git -C ${changed.worktree} diff origin/main...${source}`), brief);
+  assert.doesNotMatch(brief, /git log origin\/main\.\.HEAD/);
+});
+
+test("#400: the fallback scope reviews origin/main...HEAD only when no stacked head was ever pushed", () => {
+  const brief = reviewerBriefWithFallbackScope("base", { cwd: "/wt" });
+  assert.match(brief, /git -C \/wt diff origin\/main\.\.\.HEAD/);
+  assert.doesNotMatch(brief, /other batch members/);
+  assert.match(reviewerBriefWithFallbackScope("base", { cwd: "/wt", sourceSha: "abc" }), /git -C \/wt diff origin\/main\.\.\.abc/);
 });
 
 test("S7: F13-only assertions for a bounced member and unmerged survivors", async t => {
