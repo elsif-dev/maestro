@@ -3,6 +3,7 @@ import { fetchOrigin } from "../worktree/worktree.ts";
 import { resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { stop } from "../dispatch/stop.ts";
+import { runInFlight } from "../dispatch/live.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { readPr, worktreeOf } from "../pr/state.ts";
@@ -371,7 +372,7 @@ export async function queueNext(
     && !batch.qa_run_id && !batch.qa_class && !batch.resolve_cursor
     && batch.aborted_at === undefined && batch.removal_entry_id == null && (batch.needs_retest ?? 0) === 0
     && !ctx.store.listRuns({ tags: { queue_batch_id: String(batch.id), queue_attempt: batchAttemptFingerprint(batch) } })
-      .some(run => run.role === "qa" && run.concluded_at === undefined);
+      .some(run => run.role === "qa" && runInFlight(ctx.store, run.id));
   const open = ctx.store.mergeQueue.batches.listOpen();
   const incomplete = open.filter(batch => ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) >= 2
     && (!batch.members.some(member => member.expected_tree) || awaitingFirstQa(batch))
