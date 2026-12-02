@@ -186,6 +186,20 @@ function batchDetails(store: Store, entry: QueueEntry, open?: Map<number, MergeQ
   return { id: batchId, fields: { batch_id: `batch-${batchId}`, ...(activity ? { batch_activity: activity } : {}) } };
 }
 
+type StackedHead = { sha: string; source_sha: string; note: string };
+
+const STACKED_HEAD_NOTE =
+  "The merge queue pushed your branch as a stacked batch head containing earlier batch members and reset your worktree HEAD to it. Do not commit or push while queued; if bounced or failed, reset your branch to the source SHA before any follow-up.";
+
+function stackedHead(store: Store, entry: QueueEntry, openOnly: boolean): StackedHead | undefined {
+  const batchId = store.mergeQueue.batches.forEntry(entry.id);
+  if (batchId === undefined) return undefined;
+  if (openOnly && !store.mergeQueue.batches.readOpen({ id: batchId })) return undefined;
+  const sha = store.mergeQueue.batches.headOf(batchId, entry.id);
+  const source = store.mergeQueue.batches.sourceShaOf(batchId, entry.id);
+  return sha && source && sha !== source ? { sha, source_sha: source, note: STACKED_HEAD_NOTE } : undefined;
+}
+
 function isLiveQueueState(state: QueueState): boolean {
   return state === "queued" || state === "integrating" || state === "testing" || state === "reviewing" || state === "merging";
 }
@@ -507,10 +521,10 @@ export async function queueUpdate(
 
 export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Promise<
   { entry_id: number; pr: number; state: "merged"; merge_sha: string }
-  | { entry_id: number; pr: number; state: "bounced"; reason: string; next_step: string }
-  | { entry_id: number; pr: number; state: "failed"; reason: string }
+  | { entry_id: number; pr: number; state: "bounced"; reason: string; next_step: string; stacked_head?: StackedHead }
+  | { entry_id: number; pr: number; state: "failed"; reason: string; stacked_head?: StackedHead }
   | { entry_id: number; pr: number; state: "dequeued" }
-  | { entry_id: number; pr: number; pending: true; state: QueueState; position: number; batch_id: string; eta_s: number; batch_activity?: string; driver?: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } }
+  | { entry_id: number; pr: number; pending: true; state: QueueState; position: number; batch_id: string; eta_s: number; batch_activity?: string; stacked_head?: StackedHead; driver?: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } }
 > {
   const selected = ctx.store.mergeQueue.latest(o.pr);
   if (!selected) throw new UsageError(`no merge queue entry for pr ${o.pr}`);
@@ -531,15 +545,24 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
     }
     const entry = ctx.store.mergeQueue.get(selected.id)!;
     if (entry.state === "merged") return { entry_id: entry.id, pr: entry.pr, state: "merged", merge_sha: entry.merge_sha! };
-    if (entry.state === "bounced") return { entry_id: entry.id, pr: entry.pr, state: "bounced", reason: entry.reason!, next_step: "fix, then merge_queue_enqueue again" };
-    if (entry.state === "failed") return { entry_id: entry.id, pr: entry.pr, state: "failed", reason: entry.reason! };
+    if (entry.state === "bounced") {
+      const stacked = stackedHead(ctx.store, entry, false);
+      return { entry_id: entry.id, pr: entry.pr, state: "bounced", reason: entry.reason!, next_step: "fix, then merge_queue_enqueue again",
+        ...(stacked ? { stacked_head: stacked } : {}) };
+    }
+    if (entry.state === "failed") {
+      const stacked = stackedHead(ctx.store, entry, false);
+      return { entry_id: entry.id, pr: entry.pr, state: "failed", reason: entry.reason!, ...(stacked ? { stacked_head: stacked } : {}) };
+    }
     if (entry.state === "dequeued") return { entry_id: entry.id, pr: entry.pr, state: "dequeued" };
     // A launch still being confirmed is transient, so keep waiting, but explain it if the deadline arrives first.
     if (driver || ctx.now() >= deadline) {
       const reported = driver ?? uncertain;
       const eta = readBatchEta(ctx).batchOf(entry);
+      const stacked = stackedHead(ctx.store, entry, true);
       return { entry_id: entry.id, pr: entry.pr, pending: true, state: entry.state, position: position(ctx.store, entry.pr),
-        ...batchDetails(ctx.store, entry).fields, batch_id: eta.batch_id, eta_s: eta.eta_s, ...(reported ? { driver: reported } : {}) };
+        ...batchDetails(ctx.store, entry).fields, batch_id: eta.batch_id, eta_s: eta.eta_s,
+        ...(stacked ? { stacked_head: stacked } : {}), ...(reported ? { driver: reported } : {}) };
     }
     await sleep(100);
   }

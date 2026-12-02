@@ -307,7 +307,7 @@ test("driver recovery leaves a stale active entry untouched when its reset loses
   assert.equal(f.p.store.mergeQueue.open(1)?.state, "integrating");
 });
 
-type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; batch_id?: string; eta_s?: number; batch_activity?: string; merge_sha?: string; reason?: string; next_step?: string; driver?: { status: string; reason?: string; next_step?: string; command?: string; diagnostic?: string } };
+type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; batch_id?: string; eta_s?: number; batch_activity?: string; merge_sha?: string; reason?: string; next_step?: string; stacked_head?: { sha: string; source_sha: string; note: string }; driver?: { status: string; reason?: string; next_step?: string; command?: string; diagnostic?: string } };
 function queueWait(f: ReturnType<typeof fixture>, pr: number, seconds = 0): Promise<WaitResult> {
   const wait = (queueOps as unknown as { queueWait: (ctx: typeof f.ctx, o: { pr: number; for?: number }) => Promise<WaitResult> }).queueWait;
   return wait(f.ctx, { pr, for: seconds });
@@ -330,6 +330,44 @@ test("S5: wait binds the latest entry id, including a bounced entry reopened in 
 test("S6: wait for a PR with no queue entry returns UsageError", async t => {
   const f = fixture(t);
   await assert.rejects(queueWait(f, 999), UsageError);
+});
+
+test("#400: wait announces a stacked batch head on pending, bounced and failed results", async t => {
+  const f = fixture(t);
+  const first = f.p.store.mergeQueue.insert({ pr: 601, branch: "a", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const second = f.p.store.mergeQueue.insert({ pr: 602, branch: "b", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [first.id, second.id], at: 3 });
+  assert.equal(f.p.store.mergeQueue.batches.recordSourceSha(batch.id, second.id, "source-sha-602", 4), true);
+  assert.equal(f.p.store.mergeQueue.batches.recordHead(batch.id, second.id, "head-sha-602", 4), true);
+
+  const pending = await queueWait(f, 602);
+  assert.equal(pending.pending, true);
+  assert.deepEqual(pending.stacked_head && { sha: pending.stacked_head.sha, source_sha: pending.stacked_head.source_sha },
+    { sha: "head-sha-602", source_sha: "source-sha-602" });
+  assert.match(pending.stacked_head?.note ?? "", /stacked batch head.*do not commit or push while queued.*if bounced or failed, reset.*before any follow-up/i);
+
+  assert.equal(f.p.store.mergeQueue.batches.removeMember(batch.id, second.id, 5), true);
+  assert.equal(f.p.store.mergeQueue.cas(second.id, { state: "testing" }, { state: "bounced", reason: "reviewer", updated_at: 6 }), true);
+  const bounced = await queueWait(f, 602);
+  assert.equal(bounced.state, "bounced");
+  assert.equal(bounced.stacked_head?.sha, "head-sha-602");
+  assert.equal(bounced.stacked_head?.source_sha, "source-sha-602");
+
+  assert.equal(f.p.store.mergeQueue.cas(second.id, { state: "bounced" }, { state: "failed", reason: "infra", updated_at: 7 }), true);
+  const failed = await queueWait(f, 602);
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.stacked_head?.sha, "head-sha-602");
+  assert.equal(failed.stacked_head?.source_sha, "source-sha-602");
+});
+
+test("#400: wait omits stacked_head when no head differs from the source", async t => {
+  const f = fixture(t);
+  const only = f.p.store.mergeQueue.insert({ pr: 603, branch: "c", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [only.id], at: 2 });
+  assert.equal(f.p.store.mergeQueue.batches.recordSourceSha(batch.id, only.id, "same-sha", 3), true);
+  assert.equal(f.p.store.mergeQueue.batches.recordHead(batch.id, only.id, "same-sha", 3), true);
+  const pending = await queueWait(f, 603);
+  assert.equal(pending.stacked_head, undefined);
 });
 
 test("F5 pending wait projects batch activity from durable restack and QA state", async t => {
