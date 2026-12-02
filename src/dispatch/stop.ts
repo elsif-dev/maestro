@@ -47,6 +47,17 @@ async function concludeEnded(ctx: Ctx, id: string, judged: number, now: number):
 }
 
 /**
+ * Concludes a run once the stop of its attempt `n` landed. A stopped attempt never reruns, so one
+ * waiter step concludes it; without this, a stop whose caller never waits (the queue's bisect
+ * takeover) leaves the row running (#408). The stop already landed, so a conclusion that fails
+ * here is left to the next wait or stop.
+ */
+async function concludeStopped(ctx: Ctx, id: string, n: number): Promise<void> {
+  if (ctx.store.attempts(id).at(-1)?.n !== n) return;
+  await wait(ctx, [id], 0, { tasks: false }).catch(() => undefined);
+}
+
+/**
  * Stops each run's live attempt. `unknown` lists ids with no run;
  * `already_ended` those that had already ended, so there was nothing to stop. An ended run that
  * no waiter concluded (its controller died first) is concluded here, so the conclusion `status`
@@ -76,11 +87,17 @@ export async function stop(ctx: Ctx, ids: string[], reason?: string): Promise<{ 
         const why = userStopReason(reason);
         store.tx(() => store.casAttempt(id, a.n, { stop_requested_at: undefined }, { stop_requested_at: ctx.now(), stop_reason: why }));
         const current = store.getAttempt(id, a.n);
-        if (!current || current.exit_code !== undefined) return;
+        if (!current) return;
+        if (current.exit_code !== undefined) {
+          await concludeEnded(ctx, id, a.n, ctx.now()).catch(() => undefined);
+          return;
+        }
         if (current.launched_at !== undefined) {
+          // The lease was granted and the worker launched since the first read: stop it as live.
           await stopAttempt(store, id, a.n, why, ctx.now);
           deleteByRun(leaseDbPath(ctx.env, homedir), leaseDeps(ctx), id, a.n);
           store.casRun(id, {}, { lease_wait_until: null });
+          await concludeStopped(ctx, id, a.n);
           return;
         }
         const db = leaseDbPath(ctx.env, homedir), deps = leaseDeps(ctx);
@@ -104,10 +121,7 @@ export async function stop(ctx: Ctx, ids: string[], reason?: string): Promise<{ 
       await stopAttempt(store, id, a.n, userStopReason(reason), ctx.now);
       deleteByRun(leaseDbPath(ctx.env, homedir), leaseDeps(ctx), id, a.n);
       store.casRun(id, {}, { lease_wait_until: null });
-      // A stopped attempt never reruns, so one waiter step concludes it now. Without it, a stop
-      // whose caller never waits (the queue's bisect takeover) leaves the row running (#408).
-      // The stop already landed; a conclusion that fails here is retried by the next wait or stop.
-      if (store.attempts(id).at(-1)?.n === a.n) await wait(ctx, [id], 0, { tasks: false }).catch(() => undefined);
+      await concludeStopped(ctx, id, a.n);
     })());
   }
   await Promise.all(pending);

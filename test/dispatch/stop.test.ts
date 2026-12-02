@@ -269,3 +269,32 @@ test("#408 stop does not conclude an ended run on a rerun attempt another waiter
   assert.ok(raced, "the rerun landed during stop");
   assert.equal(p.store.getRun(id)!.concluded_at, undefined, "the run is left to the waiter hosting attempt 2");
 });
+
+test("#408 a lease-queued run whose attempt launches during stop is stopped and concluded", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = "launch-race";
+  queuedRun(p, id, ctx.now() - 5_000);
+  const worker = spawn("sleep", ["30"], { detached: true });
+  try {
+    await new Promise<void>((resolve) => worker.once("spawn", resolve));
+    // The lease is granted and the worker launches between stop's first read and its stop request.
+    const cas = p.store.casAttempt.bind(p.store);
+    let launched = false;
+    (p.store as unknown as { casAttempt: typeof cas }).casAttempt = ((runId, n, expect, set) => {
+      if (!launched && runId === id && (set as { stop_requested_at?: number }).stop_requested_at !== undefined) {
+        launched = true;
+        cas(runId, n, {}, { launched_at: ctx.now(), pid: worker.pid!, pgid: worker.pid!, pid_start: Number(procStart(worker.pid!)) });
+        p.store.casRun(id, {}, { status: "running" });
+      }
+      return cas(runId, n, expect, set);
+    }) as typeof cas;
+
+    assert.deepEqual(await stop(ctx, [id]), { stopped: [id], unknown: [], already_ended: [] });
+    assert.ok(launched, "the attempt launched during stop");
+    assert.notEqual(p.store.getAttempt(id, 1)!.exit_code, undefined, "the launched worker is stopped");
+    assert.notEqual(p.store.getRun(id)!.concluded_at, undefined, "and its run is concluded");
+  } finally {
+    worker.kill("SIGKILL");
+  }
+});
