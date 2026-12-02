@@ -189,7 +189,7 @@ function batchDetails(store: Store, entry: QueueEntry, open?: Map<number, MergeQ
 type StackedHead = { sha: string; source_sha: string; note: string };
 
 const STACKED_HEAD_NOTE =
-  "The merge queue pushed your branch as a stacked batch head containing earlier batch members and reset your worktree HEAD to it. Do not commit or push while queued; if bounced, reset your branch to the source SHA before fixing.";
+  "The merge queue pushed your branch as a stacked batch head containing earlier batch members and reset your worktree HEAD to it. Do not commit or push while queued; if bounced or failed, reset your branch to the source SHA before any follow-up.";
 
 function stackedHead(store: Store, entry: QueueEntry, openOnly: boolean): StackedHead | undefined {
   const batchId = store.mergeQueue.batches.forEntry(entry.id);

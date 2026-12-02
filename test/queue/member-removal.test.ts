@@ -269,6 +269,69 @@ test("S6: a changed diff voids the approve and dispatches one fresh reviewer", a
   assert.equal(x.f.calls.find(c => c.role === "reviewer")?.cwd, changed.worktree);
 });
 
+test("#400: dispatchRetest scopes the automatic retest reviewer brief to the member's own stack commit", async t => {
+  const x = fixture(t, 3, { skipReviewIndex: [2] });
+  const rejected = x.entries[0]!;
+  const kept = x.entries[1]!;
+  const noReview = x.entries[2]!;
+  const after = ["after-kept-400", "after-noreview-400"];
+  scriptSurvivorApplies(x, [kept, noReview], after);
+  const phases: MergedDiffPhase[] = [
+    { pr: kept.pr, before: { parent: "base-tree", result: x.trees[1]!.expected_tree }, after: { parent: "base-tree", result: after[0]! } },
+    { pr: noReview.pr, before: { parent: x.trees[1]!.expected_tree, result: x.trees[2]!.expected_tree }, after: { parent: after[0]!, result: after[1]! } },
+  ];
+  x.f.scriptRestackDiff({ pr: kept.pr, before: "same-400a", after: "same-400a" });
+  x.f.scriptRestackDiff({ pr: noReview.pr, before: "same-400b", after: "same-400b" });
+  const result = await removeMemberAndRetest(x.batch, rejected.id, { kind: "bounced", reason: "changes requested" }, deps(x, mergedDiffFromScripts(x.f, phases)));
+  assert.deepEqual(result, { kind: "retest" });
+  const afterRemoval = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
+
+  const dispatchRetest = await loadDispatchRetest();
+  x.f.scriptQa({ tests_run: 1, failures: 0 });
+  x.f.scriptReviewer("approve");
+  const seen: { index: number; count: number }[] = [];
+  await dispatchRetest(afterRemoval, {
+    ...retestDeps(x),
+    memberStackCommit: (survivorIndex: number, survivorCount: number) => {
+      seen.push({ index: survivorIndex, count: survivorCount });
+      return survivorIndex === 2 ? "stack-commit-noreview-400" : undefined;
+    },
+    stackFirstParent: (commit: string) => (commit === "stack-commit-noreview-400" ? "stack-parent-noreview-400" : undefined),
+  });
+  assert.deepEqual(seen, [{ index: 2, count: 2 }], "the missing reviewer is the 2nd of 2 survivors the restacked stack holds");
+  assert.equal(x.f.dispatchCount("reviewer"), 1);
+  const reviewerCall = x.f.calls.find(c => c.role === "reviewer");
+  assert.equal(reviewerCall?.cwd, noReview.worktree);
+  assert.match(reviewerCall?.brief ?? "", /## Review scope/);
+  assert.ok(reviewerCall?.brief.includes("stack-commit-noreview-400"), reviewerCall?.brief);
+  assert.ok(reviewerCall?.brief.includes("stack-parent-noreview-400"), reviewerCall?.brief);
+});
+
+test("#400: dispatchRetest falls back to a generic scope sentence when the stack commit cannot be resolved", async t => {
+  const x = fixture(t, 2);
+  const rejected = x.entries[0]!;
+  const changed = x.entries[1]!;
+  scriptSurvivorApplies(x, [changed], ["after-400-fallback"]);
+  const phases: MergedDiffPhase[] = [
+    { pr: changed.pr, before: { parent: "base-tree", result: x.trees[1]!.expected_tree }, after: { parent: "base-tree", result: "after-400-fallback" } },
+  ];
+  x.f.scriptRestackDiff({ pr: changed.pr, before: "d-before-400", after: "d-after-400" });
+  const result = await removeMemberAndRetest(x.batch, rejected.id, { kind: "bounced", reason: "changes requested" }, deps(x, mergedDiffFromScripts(x.f, phases)));
+  assert.deepEqual(result, { kind: "retest" });
+  const afterRemoval = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
+
+  const dispatchRetest = await loadDispatchRetest();
+  x.f.scriptQa({ tests_run: 1, failures: 0 });
+  x.f.scriptReviewer("approve");
+  await dispatchRetest(afterRemoval, { ...retestDeps(x), memberStackCommit: () => undefined });
+  assert.equal(x.f.dispatchCount("reviewer"), 1);
+  const reviewerCall = x.f.calls.find(c => c.role === "reviewer");
+  assert.equal(reviewerCall?.cwd, changed.worktree);
+  assert.match(reviewerCall?.brief ?? "", /## Review scope/);
+  assert.match(reviewerCall?.brief ?? "", /origin\/main\.\.\.HEAD/);
+  assert.match(reviewerCall?.brief ?? "", /git log origin\/main\.\.HEAD/);
+});
+
 test("S7: F13-only assertions for a bounced member and unmerged survivors", async t => {
   const x = fixture(t, 2);
   const rejected = x.entries[0]!;

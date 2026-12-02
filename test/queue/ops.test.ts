@@ -344,7 +344,7 @@ test("#400: wait announces a stacked batch head on pending, bounced and failed r
   assert.equal(pending.pending, true);
   assert.deepEqual(pending.stacked_head && { sha: pending.stacked_head.sha, source_sha: pending.stacked_head.source_sha },
     { sha: "head-sha-602", source_sha: "source-sha-602" });
-  assert.match(pending.stacked_head?.note ?? "", /stacked batch head.*do not commit or push while queued.*if bounced, reset/i);
+  assert.match(pending.stacked_head?.note ?? "", /stacked batch head.*do not commit or push while queued.*if bounced or failed, reset.*before any follow-up/i);
 
   assert.equal(f.p.store.mergeQueue.batches.removeMember(batch.id, second.id, 5), true);
   assert.equal(f.p.store.mergeQueue.cas(second.id, { state: "testing" }, { state: "bounced", reason: "reviewer", updated_at: 6 }), true);
