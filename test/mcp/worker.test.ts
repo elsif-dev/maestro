@@ -449,6 +449,45 @@ test("S14: dispatch launches one extra reviewer after an inconclusive or sandbox
   }
 });
 
+test("#400: batch reviewer brief scopes a recorded stacked head to the member's own delta", async t => {
+  const f = await f4WorkerFixture(); t.after(() => f.close());
+  const owner = f.owners[0]!;
+  const member = f.members[0]!;
+  execFileSync("git", ["-C", owner, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "stacked member"]);
+  const head = execFileSync("git", ["-C", owner, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const parent = execFileSync("git", ["-C", owner, "rev-parse", "HEAD^"], { encoding: "utf8" }).trim();
+  assert.equal(f.p.store.mergeQueue.batches.recordSourceSha(f.batch.id, member.id, "source-sha-400", 6), true);
+  assert.equal(f.p.store.mergeQueue.batches.recordHead(f.batch.id, member.id, head, 6), true);
+
+  const first = await f.call("dispatch", { role: "reviewer", brief: "base brief", cwd: owner });
+  assert.equal(first.result?.isError, undefined, JSON.stringify(first));
+  const firstBrief = f.fake.calls[0]!.brief;
+  assert.match(firstBrief, /## Review scope/);
+  assert.ok(firstBrief.includes(head), firstBrief);
+  assert.ok(firstBrief.includes(parent), firstBrief);
+  assert.match(firstBrief, /origin\/main\.\.\.HEAD/);
+  assert.match(firstBrief, /source-sha-400/);
+  assert.match(firstBrief, /must not block/);
+
+  assert.equal(concludeRun(f.p.store, first.result.structuredContent.run_id, {
+    status: "done", report: { result: "ran out of time before finishing review" },
+  }, 9), true);
+  const extra = await f.call("dispatch", { role: "reviewer", brief: "extra brief", cwd: owner });
+  assert.equal(extra.result?.isError, undefined, JSON.stringify(extra));
+  const extraBrief = f.fake.calls[1]!.brief;
+  assert.match(extraBrief, /## Review scope/);
+  assert.ok(extraBrief.includes(head), extraBrief);
+  assert.ok(extraBrief.includes(parent), extraBrief);
+  assert.match(extraBrief, /source-sha-400/);
+});
+
+test("#400: batch reviewer brief is unchanged when no stacked head was recorded", async t => {
+  const f = await f4WorkerFixture(); t.after(() => f.close());
+  const result = await f.call("dispatch", { role: "reviewer", brief: "base brief", cwd: f.owners[0] });
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  assert.equal(f.fake.calls[0]!.brief, "base brief");
+});
+
 test("S14/S15: dispatch refuses re-dispatch after an approve and after a code-finding not-approve", async t => {
   for (const [label, result] of [
     ["approve", "verdict: approve"],

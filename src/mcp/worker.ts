@@ -34,7 +34,7 @@ import { mergeBatch } from "../queue/batch-merge.ts";
 import { gitMergedDiff } from "../queue/merged-diff.ts";
 import { restackSurvivors } from "../queue/batch-restack.ts";
 import { classifyQa, type WorkerBatchSeams } from "../queue/boundaries.ts";
-import { batchQaDispatchOptions, batchReviewerDispatchOptions } from "../queue/retest-dispatch.ts";
+import { batchQaDispatchOptions, batchReviewerDispatchOptions, reviewerBriefWithStackScope } from "../queue/retest-dispatch.ts";
 import { createStackGitBoundary } from "../queue/stack-git.ts";
 import { git as worktreeGit } from "../worktree/worktree.ts";
 import { prClient } from "../pr/github-pr.ts";
@@ -670,12 +670,24 @@ function registerQueueTools(server: McpServer, d: Deps): void {
           if (classification === "approve" || classification === "changes") throw new QueueDenied("batch member reviewer re-dispatch refused");
           extraFromRunId = member.review_run_id;
         }
-        if ((d.headManifest || ctx.store.mergeQueue.batches.sourceShaOf(batch.id, member.entry_id)) &&
-          !ctx.store.mergeQueue.batches.headOf(batch.id, member.entry_id)) {
+        const sourceSha = ctx.store.mergeQueue.batches.sourceShaOf(batch.id, member.entry_id);
+        const head = ctx.store.mergeQueue.batches.headOf(batch.id, member.entry_id);
+        if ((d.headManifest || sourceSha) && !head) {
           throw new QueueDenied("batch member has no recorded stacked head");
         }
-        opts = batchReviewerDispatchOptions(extraFromRunId === undefined ? base : {
-          ...base, tags: { ...tags, queue_review_extra: "1", queue_review_entry: String(member.entry_id) },
+        const reviewBase = head === undefined ? base : {
+          ...base,
+          brief: reviewerBriefWithStackScope(a.brief, {
+            cwd, head,
+            ...(sourceSha ? { sourceSha } : {}),
+            firstParent: (sha) => {
+              try { return worktreeGit(cwd, ctx.env, "rev-parse", "--verify", `${sha}^1`); }
+              catch { return undefined; }
+            },
+          }),
+        };
+        opts = batchReviewerDispatchOptions(extraFromRunId === undefined ? reviewBase : {
+          ...reviewBase, tags: { ...tags, queue_review_extra: "1", queue_review_entry: String(member.entry_id) },
         });
         reviewerEntryId = member.entry_id;
         key = extraFromRunId === undefined

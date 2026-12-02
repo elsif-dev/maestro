@@ -42,6 +42,31 @@ export function batchReviewerDispatchOptions(input: BatchDispatchInput): RetestD
   return withGeneration(input, "reviewer");
 }
 
+export type StackedReviewScope = {
+  cwd: string;
+  head: string;
+  sourceSha?: string;
+  firstParent?: (head: string) => string | undefined;
+};
+
+/**
+ * A batch member's branch carries the whole stack. Scope its reviewer to the member's own
+ * merge commit, so a predecessor's code cannot block this member.
+ */
+export function reviewerBriefWithStackScope(brief: string, scope: StackedReviewScope): string {
+  let parent: string;
+  try {
+    parent = scope.firstParent?.(scope.head) ?? `${scope.head}^1`;
+  } catch {
+    parent = `${scope.head}^1`;
+  }
+  const source = scope.sourceSha ? ` The member's pre-stack source SHA was ${scope.sourceSha}.` : "";
+  return `${brief}
+
+## Review scope
+This PR's branch was pushed as a stacked batch head, so \`origin/main...HEAD\` also contains earlier batch members' changes, which are reviewed separately. The recorded stacked head is \`${scope.head}\`; its first parent is \`${parent}\`. Review only this member's own delta with \`git -C ${scope.cwd} diff ${parent} ${scope.head}\`; findings outside that range must not block.${source}`;
+}
+
 export type RetestDeps = {
   store: Store;
   clock: { now(): number };
