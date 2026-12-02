@@ -401,6 +401,16 @@ test("dispatch persists queue_child_of only from the trusted queueChildOf option
   assert.equal(p.store.getRun(child.run_id)?.tags.queue_child_of, "queue-run");
 });
 
+test("a merge-queue child's brief tells it never to ask, and a routine run's does not (#401)", async () => {
+  const p = makeProject();
+  const ctx = withIdleLeaseProbe(p.ctx());
+  const routine = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true }) as { run_id: string };
+  const child = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, queueChildOf: "queue-run" }) as { run_id: string };
+  const briefOf = (id: string) => readFileSync(p.store.getRun(id)!.brief_path, "utf8");
+  assert.doesNotMatch(briefOf(routine.run_id), /never call `ask`/);
+  assert.match(briefOf(child.run_id), /^check\n\n.*never call `ask`/s);
+});
+
 test("dispatch warns only when setup was requested without a configured command", async () => {
   const p = makeProject();
   const ctx = withIdleLeaseProbe(p.ctx());

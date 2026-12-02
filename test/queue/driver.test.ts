@@ -1794,3 +1794,100 @@ test("#397: a reviewer rejection during the retest wait removes the member and r
   assert.ok(dispatched.every(d => d.bState === "bounced"), "the retest follows the removal");
   assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined);
 });
+
+/**
+ * #401 (batch-50): the batch qa concluded green while one member's reviewer was still live, blocked
+ * on an ask. Takeover stopped the drain and handed `mergeStack` a member with no concluded
+ * approval, so resolve returned `precondition` twice and the driver stalled itself.
+ */
+function greenBatchWithLiveReviewer(p: Project, ctx: ReturnType<Project["ctx"]>, prs: [number, number], green = true) {
+  const a = p.store.mergeQueue.insert({ pr: prs[0], branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: prs[1], branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  const reviewer = (id: string, concluded: boolean) => p.store.insertRun({ id, role: "reviewer", requested_tier: "sonnet", label: "rev", tags: {},
+    brief_path: "rev.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(),
+    status: concluded ? "done" : "running", ...(concluded ? { concluded_at: ctx.now(), report: { result: "Verdict: approve" } } : {}) });
+  reviewer(`rev-${prs[0]}`, true);
+  reviewer(`rev-${prs[1]}`, false);
+  // What a drain does: attach the batch qa and member reviewers, then record the qa's green class.
+  const recordGreen = () => {
+    assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-green", 4), true);
+    assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, `rev-${prs[0]}`, 5), true);
+    assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, b.id, `rev-${prs[1]}`, 5), true);
+    assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: "tb", qa_run_id: "qa-green", updated_at: 5 }), true);
+  };
+  if (green) recordGreen();
+  const conclude = () => { p.store.casRun(`rev-${prs[1]}`, { status: "running" },
+    { status: "done", concluded_at: ctx.now(), report: { result: "Verdict: approve" } }); };
+  return { a, b, batch, liveReviewer: `rev-${prs[1]}`, conclude, recordGreen };
+}
+
+test("#401: a bisect-ready batch with a live member reviewer is waited on, not taken over into a precondition stall", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const { a, b, batch, liveReviewer, conclude } = greenBatchWithLiveReviewer(p, ctx, [1588, 1587]);
+  p.store.mergeQueue.setLock({ driver_id: "401-outer", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const order: F6SeamCall[] = [];
+  const stopCalls: string[][] = [];
+  const resolveCalls: unknown[][] = [];
+  const dispatchedRoles: string[] = [];
+  const waited: string[][] = [];
+  const lines: string[] = [];
+  await runQueueDriver(ctx, { driverId: "401-outer" }, {
+    dispatch: throwingDispatchStub(dispatchedRoles),
+    wait: async (_c: unknown, ids: readonly string[]) => {
+      if (!ids.includes(liveReviewer)) return { reports: [], pending: [...ids] } as never;
+      waited.push([...ids]);
+      assert.equal(resolveCalls.length, 0, "resolve must not run while a member reviewer is live");
+      // The reviewer is blocked on an ask for a few polls (wait returns early with its question).
+      if (waited.length < 4) return { reports: [], pending: [...ids], questions: [{ id: "q1", run_id: liveReviewer }] } as never;
+      conclude();
+      return { reports: ids.map(id => ({ run_id: id, status: "done" })), pending: [] } as never;
+    },
+    out: (line: string) => lines.push(line), sleep: async () => {},
+    ...f6DriverSeams(order, stopCalls, resolveCalls, [], () => settleF6Batch(p, batch.id, [a.id, b.id])),
+  } as never);
+  assert.ok(waited.length >= 4 && waited.every(ids => ids.includes(liveReviewer)), "the driver waits on the live member reviewer");
+  assert.equal(resolveCalls.length, 1, "the takeover runs once the reviewer concluded");
+  assert.deepEqual(dispatchedRoles, [], "no role drain is dispatched while the batch's own runs are live");
+  assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined, "no precondition stall");
+  assert.ok(lines.some(line => line.includes(liveReviewer)), "the wait names the live run");
+});
+
+test("#401: a live drain is not stopped for a takeover while a member reviewer is still live", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const { a, b, batch, conclude, recordGreen } = greenBatchWithLiveReviewer(p, ctx, [1590, 1591], false);
+  const drain = "401-live-drain";
+  p.store.insertRun({ id: drain, role: "merge-queue", requested_tier: "sonnet", label: "queue", tags: {},
+    brief_path: "queue.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(), status: "running" });
+  p.store.mergeQueue.setLock({ driver_id: "401-inner", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const order: F6SeamCall[] = [];
+  const stopCalls: string[][] = [];
+  const resolveCalls: unknown[][] = [];
+  let polls = 0;
+  await runQueueDriver(ctx, { driverId: "401-inner" }, {
+    dispatch: async () => ({ run_id: drain }),
+    wait: async (_c: unknown, ids: readonly string[]) => {
+      if (!ids.includes(drain)) return { reports: [], pending: [...ids] } as never;
+      polls++;
+      // The drain's batch qa concludes green while one member's reviewer is still blocked on an ask.
+      if (polls === 1) recordGreen();
+      if (polls < 5) {
+        assert.deepEqual(stopCalls, [], "the drain must stay alive while its member reviewer is live");
+        return { reports: [], pending: [...ids] } as never;
+      }
+      if (polls === 5) conclude();
+      // Once the takeover stopped it, the drain is reported ended (and a re-dispatch ends at once).
+      if (stopCalls.length) return { reports: [{ run_id: drain, status: "done" }], pending: [] } as never;
+      return { reports: [], pending: [...ids] } as never;
+    },
+    out: () => {}, sleep: async () => {},
+    ...f6DriverSeams(order, stopCalls, resolveCalls, [], () => settleF6Batch(p, batch.id, [a.id, b.id])),
+  } as never);
+  assert.ok(polls >= 5, "the driver kept polling the drain");
+  assert.deepEqual(order.map(c => c.kind), ["stop", "resolve"], "the takeover runs only after the reviewer concluded");
+  assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined, "no precondition stall");
+});
