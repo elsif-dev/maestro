@@ -32,7 +32,7 @@ type F6DispatchQaReq = { entryIds: readonly number[]; base: string; phase: F6QaP
 
 type Fixture = ReturnType<typeof fixture>;
 
-function fixture(t: { after(fn: () => void): void }, count: number, base = "base-tree", mergeOverrides: Map<number, F6MergeOutcome> = new Map()) {
+function fixture(t: { after(fn: () => void): void }, count: number, base = "base-tree", mergeOverrides: Map<number, F6MergeOutcome> = new Map(), entryTreeOverrides: (ids: number[]) => Map<number, string> = () => new Map()) {
   const f = createFakeDrain();
   t.after(() => f.close());
   const entries = Array.from({ length: count }, (_, i) => f.store.mergeQueue.insert({
@@ -56,7 +56,7 @@ function fixture(t: { after(fn: () => void): void }, count: number, base = "base
   // check compares `mainTree()` to the batch base before the first member ever merges, and it
   // supplies a real (git/GitHub-free) head recorder+validator (fix-round-3 item 2) instead of
   // one that throws on every push.
-  const stack = createF6StackBoundary(base, mergeOverrides);
+  const stack = createF6StackBoundary(base, mergeOverrides, entryTreeOverrides(entries.map(e => e.id)));
   const deps: MergeBoundary & BatchMergeDeps = {
     get store() { return f.store; }, clock: { now: () => 1000 }, approvalOf: e => approval.has(e.id),
     stack: stack.stack, diff: { patchId: (parentTree, resultTree) => `${parentTree}:${resultTree}` },
@@ -422,6 +422,39 @@ test("F6 step 3: green merges S from the tested tree and derived prefixes", asyn
   assert.ok(x.stack.stackCalls.some(c => c.op === "reset"));
   assert.ok(x.stack.stackCalls.some(c => c.op === "apply"));
   assert.deepEqual(x.entries.map(e => x.f.store.mergeQueue.get(e.id)?.state), ["merged", "merged"]);
+});
+
+test("#408 a green replay on the original base merges the rest after the first member already merged", async t => {
+  // sagaly batch-51: green on the original base; #1595 merged and advanced base_tree, then the
+  // drain died before #1597. The continuation replays [both]@original, and mergeStack refused
+  // that base forever ("bisect precondition persisted across generations").
+  const resolve = await loadResolve();
+  // Git trees are content-addressed: the second member applied on the first's merged tree is the
+  // tree the stack tested. The fake names trees by path, so pin it.
+  const x = fixture(t, 2, "base-tree", new Map(), ids => new Map([[ids[1]!, "tree-both"]]));
+  const ids = x.entries.map(e => e.id);
+  const original = x.batch.base_tree;
+  // What buildStack records before resolve runs.
+  assert.equal(x.f.store.mergeQueue.batches.setExpectedTrees(x.batch.id,
+    [{ entry_id: ids[0]!, expected_tree: f6DerivedTree(original, [ids[0]!]) }, { entry_id: ids[1]!, expected_tree: "tree-both" }], 2), true);
+  x.qaMap.script({ entryIds: ids, base: original, phase: "classify" }, [{ class: "green" }]);
+  let checksDown = true;
+  (x.deps as unknown as { memberChecks: (e: { id: number }) => Promise<unknown[]> }).memberChecks = async e => {
+    if (e.id === ids[1] && checksDown) throw new Error("gh unavailable");
+    return [{ name: "ci", state: "pass", conclusion: "success", url: "" }];
+  };
+  assert.deepEqual(await resolve(x.batch, ids, original, makePorts(x)), { kind: "handoff", reason: "read_error" });
+  assert.deepEqual(ids.map(id => x.f.store.mergeQueue.get(id)?.state), ["merged", "integrating"]);
+  const advanced = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!.base_tree;
+  assert.notEqual(advanced, original, "the first merge advanced the batch base");
+
+  checksDown = false;
+  x.f.reopen();
+  const fresh = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
+  assert.deepEqual(await resolve(fresh, ids, original, makePorts(x)), { kind: "done" });
+  assert.deepEqual(ids.map(id => x.f.store.mergeQueue.get(id)?.state), ["merged", "merged"]);
+  assert.equal(x.qaDispatchLog.length, 1, "the green class is reused, not re-qa'd");
+  assert.equal(x.stack.merges.length, 2, "the first member is never merged twice");
 });
 
 test("F6 step 3: stop and precondition return without sibling marks", async t => {

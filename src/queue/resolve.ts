@@ -367,6 +367,23 @@ async function classify(
   return { kind: "handoff", reason: "precondition" };
 }
 
+/**
+ * The members of `ids` still to merge when its leading members already merged on a green class
+ * classified on `base`, and that merged prefix advanced the batch base to its current tree. A
+ * merge that ended between members (a dead drain, a host restart) leaves exactly this, and the
+ * continuation replays the original `(ids, base)`; `mergeStack` only merges from the current base
+ * (#408). Undefined when `base` is still current or the prefix does not account for the move.
+ */
+function remainderAfterMergedPrefix(ports: ResolvePorts, batch: MergeQueueBatch, ids: readonly number[], base: string): number[] | undefined {
+  if (batch.base_tree === base) return undefined;
+  let merged = 0;
+  while (merged < ids.length && stateOf(ports, ids[merged]!) === "merged") merged++;
+  if (merged === 0 || merged === ids.length) return undefined;
+  const last = batch.members.find(member => member.entry_id === ids[merged - 1]);
+  if (!last?.expected_tree?.trim() || last.expected_tree !== batch.base_tree) return undefined;
+  return ids.slice(merged);
+}
+
 async function mergeGreen(
   ports: ResolvePorts,
   batchId: number,
@@ -382,6 +399,15 @@ async function mergeGreen(
   const batch = openBatch(ports, batchId);
   if (!batch) return { kind: "done" };
   if (ids.every(id => stateOf(ports, id) === "merged")) return { kind: "done" };
+  const remaining = remainderAfterMergedPrefix(ports, batch, ids, base);
+  if (remaining) {
+    // The green class still covers the rest: it tested the whole stack on `base`, and the merged
+    // prefix is exactly what carried the batch base from `base` to its current tree.
+    recordBisectCursor(ports, batchId, remaining, batch.base_tree);
+    const result = await ports.mergeStack(batch, remaining, batch.base_tree, testedTree);
+    if (result.kind === "stop" || result.kind === "handoff") return result;
+    return finish(ports, batchId);
+  }
   const result = await ports.mergeStack(batch, ids, base, testedTree);
   if (result.kind === "stop" || result.kind === "handoff") return result;
   return finish(ports, batchId);

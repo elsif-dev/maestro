@@ -5,6 +5,7 @@ import { join, sep } from "node:path";
 import { dispatch as launch, QUEUE_CHILD_TAG, resolveQueueGitPaths, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
 import { stop as stopRuns } from "../dispatch/stop.ts";
 import { wait as waitRun, type WaitResult } from "../dispatch/wait.ts";
+import { runInFlight } from "../dispatch/live.ts";
 import { prMerge } from "../pr/merge.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
@@ -404,7 +405,7 @@ export const BUSY_NEXT_STEP = "keep waiting; the driver process is alive, so do 
  */
 function busyReason(ctx: Ctx, lock: QueueLock, heartbeatAge: number): string {
   const live = ctx.store.listRuns({ active: true })
-    .filter(run => run.id === lock.run_id || run.tags.queue_batch_id !== undefined)
+    .filter(run => (run.id === lock.run_id || run.tags.queue_batch_id !== undefined) && runInFlight(ctx.store, run.id))
     .map(run => run.id);
   const waiting = live.length ? `waiting on run ${live.join(", ")}` : "no live queue run found; check the queue tab/log";
   return `driver busy (${waiting}): heartbeat ${heartbeatAge}ms old for live pid ${lock.driver_pid}`;

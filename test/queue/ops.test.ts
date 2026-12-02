@@ -1653,3 +1653,43 @@ test("#395: wait never advises merge_queue_resume while the driver process is al
   assert.doesNotMatch(JSON.stringify(health), /(?<!not )run merge_queue_resume|maestro queue resume/);
   assert.equal(f.p.store.mergeQueue.lock()?.generation, 543, "no competing driver is claimed");
 });
+
+// #408: a run row left `running` after its worker exited (its waiter died with the host) is not a
+// live queue run: `status` reports it ended, so the queue's own checks must too.
+function endedButUnconcluded(f: ReturnType<typeof fixture>, id: string, tags: Record<string, string>): void {
+  f.p.store.insertRun({
+    id, role: "qa", requested_tier: "sonnet", label: "qa", tags,
+    brief_path: "qa.md", checkout: f.p.root, cwd: f.p.root, timeout_s: 3600, created_at: f.clock.now(), status: "running",
+  });
+  f.p.store.insertAttempt({ run_id: id, n: 1, tier: "sonnet", runtime: "claude", model: "m", argv: [], env: {}, mux: "none", log_path: "/dev/null" });
+  f.p.store.casAttempt(id, 1, {}, { launched_at: 1, pid: 999_999, exit_code: 0, ended_at: 2 });
+}
+
+test("#408: a busy driver's diagnostic does not name a queue run whose worker already exited", async t => {
+  const f = fixture(t);
+  f.p.store.mergeQueue.insert({ pr: 1597, branch: "b1597", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  f.p.store.insertRun({
+    id: "qa-live-408", role: "qa", requested_tier: "sonnet", label: "qa", tags: { queue_batch_id: "51" },
+    brief_path: "qa.md", checkout: f.p.root, cwd: f.p.root, timeout_s: 3600, created_at: f.clock.now(), status: "running",
+  });
+  endedButUnconcluded(f, "qa-orphan-408", { queue_batch_id: "41" });
+  f.p.store.mergeQueue.setLock({ heartbeat_at: f.clock.now(), state: "running", generation: 601, driver_id: "driver-408",
+    driver_pid: process.pid, driver_start: procStart(process.pid)! });
+  f.clock.advance(DRIVER_STALE_HEARTBEAT_MS + 1);
+  const health = (await queueStatus(f.ctx)).driver;
+  assert.equal(health.state, "busy");
+  assert.match(health.reason ?? "", /qa-live-408/);
+  assert.doesNotMatch(health.reason ?? "", /qa-orphan-408/);
+});
+
+test("#408: a built batch whose tagged QA run already exited unconcluded is handed back, not held forever", async t => {
+  const f = fixture(t);
+  const { entries, batch } = seedBuiltBatch(f, [729, 730]);
+  for (const entry of entries) assert.equal(f.p.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, f.clock.now()), true);
+  endedButUnconcluded(f, "qa-exited-408", { queue_batch_id: String(batch.id), queue_attempt: batchAttemptFingerprint(batch) });
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  fake.markExists("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+  assert.equal(result.batch_id, `batch-${batch.id}`, "the stranded batch is claimed again");
+});

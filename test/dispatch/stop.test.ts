@@ -175,3 +175,61 @@ test("F1 S14 stop does not signal a holder pid whose procStart no longer matches
     waiter.kill("SIGKILL");
   }
 });
+
+test("#408 stop concludes a run whose last attempt already ended but whose row is still running", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const t0 = ctx.now();
+  const id = "orphan-run";
+  const brief_path = join(p.runsDir, `${id}.brief.md`);
+  writeFileSync(brief_path, "brief");
+  p.store.insertRun({
+    id, role: "reviewer", requested_tier: "free-cloud", label: "", tags: {}, brief_path,
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: undefined,
+    created_at: t0 - 60_000, status: "running",
+  } as unknown as Parameters<typeof p.store.insertRun>[0]);
+  p.store.insertAttempt({
+    run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle",
+    argv: [], env: {}, mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`),
+  });
+  // The worker exited and its runner recorded the exit, but no waiter ever concluded the run
+  // (its controller died with the host).
+  p.store.casAttempt(id, 1, {}, { launched_at: t0 - 50_000, pid: 999_999, exit_code: 0, ended_at: t0 - 10_000 });
+
+  const out = await stop(ctx, [id]);
+  assert.deepEqual(out, { stopped: [], unknown: [], already_ended: [id] });
+  const run = p.store.getRun(id)!;
+  assert.notEqual(run.concluded_at, undefined, "stop must persist the conclusion it reports");
+  assert.notEqual(run.status, "running");
+  assert.ok(run.report, "the concluded run carries its report");
+});
+
+test("#408 stopping a live run concludes it even when nobody waits on it afterwards", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const t0 = ctx.now();
+  const id = "takeover-run";
+  const brief_path = join(p.runsDir, `${id}.brief.md`);
+  writeFileSync(brief_path, "brief");
+  const worker = spawn("sleep", ["30"], { detached: true });
+  try {
+    await new Promise<void>((resolve) => worker.once("spawn", resolve));
+    p.store.insertRun({
+      id, role: "merge-queue", requested_tier: "free-cloud", label: "", tags: {}, brief_path,
+      checkout: p.root, cwd: p.root, timeout_s: 600, deadline_at: undefined,
+      created_at: t0 - 60_000, status: "running",
+    } as unknown as Parameters<typeof p.store.insertRun>[0]);
+    p.store.insertAttempt({
+      run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle",
+      argv: [], env: {}, mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`),
+    });
+    p.store.casAttempt(id, 1, {}, { launched_at: t0 - 50_000, pid: worker.pid!, pgid: worker.pid!, pid_start: Number(procStart(worker.pid!)) });
+
+    assert.deepEqual(await stop(ctx, [id], "F6 bisect takeover"), { stopped: [id], unknown: [], already_ended: [] });
+    const run = p.store.getRun(id)!;
+    assert.notEqual(run.concluded_at, undefined, "the stopped run is concluded by stop itself");
+    assert.equal(run.status, "stopped");
+  } finally {
+    worker.kill("SIGKILL");
+  }
+});

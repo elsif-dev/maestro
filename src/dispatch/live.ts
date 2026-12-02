@@ -1,4 +1,5 @@
-import type { Attempt, Run, RunStatus } from "../store/store.ts";
+import type { Attempt, Run, RunStatus, Store } from "../store/store.ts";
+import { NEVER_STARTED } from "./report.ts";
 
 /**
  * Run statuses under which a launched worker may be calling back. Launch records a run as `pending`
@@ -13,4 +14,16 @@ export function workerRunLive(status: RunStatus): boolean {
 export function liveWorkerAttempt(run: Run | undefined, attempt: Attempt | undefined): attempt is Attempt & { pid: number; pid_start: number } {
   return run !== undefined && workerRunLive(run.status) && attempt !== undefined && attempt.exit_code === undefined &&
     attempt.pid !== undefined && attempt.pid_start !== undefined;
+}
+
+/**
+ * True while run `id` has not concluded and its last attempt has not ended. A row can read
+ * `running` with no conclusion after its waiter died (a host restart), though its worker exited
+ * long ago: `status` reports the attempt's outcome, and so must every check that waits on it (#408).
+ */
+export function runInFlight(store: Pick<Store, "getRun" | "attempts">, id: string | null | undefined): boolean {
+  const run = id ? store.getRun(id) : undefined;
+  if (!run || run.concluded_at !== undefined) return false;
+  const last = store.attempts(run.id).at(-1);
+  return !last || (last.exit_code === undefined && last.stop_reason !== NEVER_STARTED);
 }
