@@ -59,6 +59,15 @@ function readYaml(path: string, file: string): { data?: Obj; errors: string[] } 
   return { data: data as Obj, errors: [] };
 }
 
+function mtimeOf(path: string): number {
+  try { return statSync(path).mtimeMs; } catch { return -1; }
+}
+
+/** Whether a file `cfg` was loaded from has changed, appeared or gone since; false without `sources`. */
+export function configStale(cfg: Config): boolean {
+  return Object.entries(cfg.sources ?? {}).some(([path, mtime]) => mtimeOf(path) !== mtime);
+}
+
 type PromptField = "prompt_file" | "prompt_append_file";
 /** The `.maestro/` dir and repo root a role's prompt file resolves from. */
 type PromptBase = (role: string, field: PromptField) => { dir: string; root: string };
@@ -185,13 +194,17 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
   const ownDir = join(toplevel, ".maestro");
   const [srcDir, srcRoot] = existsSync(join(ownDir, COMMITTED)) ? [ownDir, toplevel] : [dir, mainCheckout];
   const committedPath = join(srcDir, COMMITTED);
+  // Every file this load reads, or would read if it appeared, with its mtime beforehand (#387).
+  const sources: Record<string, number> = {};
+  const note = (path: string): string => { sources[path] = mtimeOf(path); return path; };
+  note(join(ownDir, COMMITTED));
   // Prompt files named in config.local.yml resolve from the main checkout, beside it.
   let local: Obj | undefined;
   const promptBase: PromptBase = (role, field) =>
     local?.roles?.[role]?.[field] !== undefined ? { dir, root: mainCheckout } : { dir: srcDir, root: srcRoot };
   if (!existsSync(committedPath)) throw new ConfigError([".maestro/config.yml is missing; create .maestro/config.yml; see docs/setup.md"]);
 
-  const base = readYaml(committedPath, COMMITTED);
+  const base = readYaml(note(committedPath), COMMITTED);
   if (!base.data) throw new ConfigError(base.errors);
   defaultPortRange(base.data, process.env.MAESTRO_PORTS_RANGE);
   const builtins = loadBuiltins();
@@ -202,7 +215,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
   if (first.errors.length) throw new ConfigError(first.errors);
 
   let final = first.parsed!;
-  const localPath = join(dir, LOCAL_FILE);
+  const localPath = note(join(dir, LOCAL_FILE));
   if (existsSync(localPath)) {
     const loc = readYaml(localPath, LOCAL_FILE);
     if (!loc.data) throw new ConfigError(loc.errors);
@@ -237,8 +250,8 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
   const order = new Map(tiers.map((t, i) => [t.name, i]));
   const roles: Record<string, Role> = {};
   for (const [name, r] of Object.entries(final.roles)) {
-    const prompt = r.prompt_file !== undefined ? readFileSync(resolve(promptBase(name, "prompt_file").dir, r.prompt_file), "utf8") : r.prompt!;
-    const append = r.prompt_append_file !== undefined ? readFileSync(resolve(promptBase(name, "prompt_append_file").dir, r.prompt_append_file), "utf8") : r.prompt_append;
+    const prompt = r.prompt_file !== undefined ? readFileSync(note(resolve(promptBase(name, "prompt_file").dir, r.prompt_file)), "utf8") : r.prompt!;
+    const append = r.prompt_append_file !== undefined ? readFileSync(note(resolve(promptBase(name, "prompt_append_file").dir, r.prompt_append_file)), "utf8") : r.prompt_append;
     const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt: append === undefined ? prompt : `${prompt}\n\n${append}` };
     if (r.floor !== undefined) role.floor = r.floor;
     if (r.prepare?.length) role.prepare = r.prepare;
@@ -283,6 +296,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     mainCheckout,
     dir,
     configSource: committedPath,
+    sources,
   };
   if (final.lease_max_wait_s !== undefined) cfg.lease_max_wait_s = final.lease_max_wait_s;
   if (capacity !== undefined) cfg.leaseCapacity = capacity;

@@ -131,3 +131,70 @@ test("#378: a worktree controller dispatches with its own branch's config over M
   const rerun = (await again.json() as { result?: { structuredContent?: { run_id?: string } } }).result?.structuredContent?.run_id; assert.ok(rerun);
   assert.match(JSON.stringify(f.project.store.getAttempt(rerun, 1)?.argv), /BRANCH-EDITED-APPEND/, "a later config edit in the worktree takes effect");
 });
+
+function controllerPost(f: ReturnType<typeof fixture>, checkout: string, token: string) {
+  return (method: string, params: unknown, sessionId?: string) => f.daemon.handle(new Request("http://localhost/mcp", { method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`,
+      ...(sessionId ? { "mcp-session-id": sessionId } : {}), "x-maestro-checkout": checkout },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }));
+}
+
+async function dispatchArgv(post: ReturnType<typeof controllerPost>, store: any, cwd: string): Promise<string> {
+  const init = await post("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  const sid = init.headers.get("mcp-session-id"); assert.ok(sid);
+  const response = await post("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "prompt file", cwd } }, sid);
+  const payload = await response.json() as { result?: { isError?: boolean; structuredContent?: { run_id?: string } } };
+  const runId = payload.result?.structuredContent?.run_id; assert.ok(runId, JSON.stringify(payload));
+  return JSON.stringify(store.getAttempt(runId, 1)?.argv);
+}
+
+/** A linked worktree whose explorer role appends `.maestro/roles/explorer.md`. */
+function promptFileWorktree(f: ReturnType<typeof fixture>, name: string, text: string) {
+  commitInit(f.project.root);
+  const worktree = join(tempDir(`maestro-${name}-`), "branch");
+  execFileSync("git", ["-C", f.project.root, "worktree", "add", "-q", worktree, "-b", name]);
+  const real = realpathSync(worktree);
+  const config = join(real, ".maestro", "config.yml");
+  writeFileSync(config, readFileSync(config, "utf8").replace("    prompt: You explore.\n",
+    "    prompt: You explore.\n    prompt_append_file: roles/explorer.md\n"));
+  mkdirSync(join(real, ".maestro", "roles"), { recursive: true });
+  const promptFile = join(real, ".maestro", "roles", "explorer.md");
+  writeFileSync(promptFile, text);
+  return { real, promptFile };
+}
+
+test("#387: editing only a worktree's role prompt file takes effect on the next MCP dispatch", async t => {
+  const f = fixture(true);
+  t.after(async () => { await f.daemon.close(); });
+  const { real, promptFile } = promptFileWorktree(f, "prompt-file-edit", "PROMPT-FILE-OLD\n");
+  const token = (mintToken as any)(f.project.store, "prompt-file-controller", Date.now(), [], { checkout: real, kind: "controller", scope: "worktree" });
+  const post = controllerPost(f, real, token);
+  assert.match(await dispatchArgv(post, f.project.store, real), /PROMPT-FILE-OLD/);
+  writeFileSync(promptFile, "PROMPT-FILE-NEW\n");
+  const later = new Date(Date.now() + 5_000); utimesSync(promptFile, later, later);
+  assert.match(await dispatchArgv(post, f.project.store, real), /PROMPT-FILE-NEW/, "the edited prompt file is reloaded");
+});
+
+test("#387: a project controller dispatching into a worktree uses that worktree's config", async t => {
+  const f = fixture(true);
+  t.after(async () => { await f.daemon.close(); });
+  const { real } = promptFileWorktree(f, "prompt-file-cwd", "WORKTREE-ROLE-PROMPT\n");
+  const post = controllerPost(f, f.project.root, f.token("controller", "project"));
+  assert.match(await dispatchArgv(post, f.project.store, real), /WORKTREE-ROLE-PROMPT/, "the dispatch cwd's checkout config applies");
+});
+
+test("#387: editing a main checkout role prompt file takes effect on the next MCP dispatch", async t => {
+  const f = fixture(true);
+  t.after(async () => { await f.daemon.close(); });
+  const config = join(f.project.root, ".maestro", "config.yml");
+  writeFileSync(config, readFileSync(config, "utf8").replace("    prompt: You explore.\n",
+    "    prompt: You explore.\n    prompt_append_file: roles/explorer.md\n"));
+  mkdirSync(join(f.project.root, ".maestro", "roles"), { recursive: true });
+  const promptFile = join(f.project.root, ".maestro", "roles", "explorer.md");
+  writeFileSync(promptFile, "MAIN-PROMPT-OLD\n");
+  const post = controllerPost(f, f.project.root, f.token("controller", "project"));
+  assert.match(await dispatchArgv(post, f.project.store, f.project.root), /MAIN-PROMPT-OLD/);
+  writeFileSync(promptFile, "MAIN-PROMPT-NEW\n");
+  const later = new Date(Date.now() + 5_000); utimesSync(promptFile, later, later);
+  assert.match(await dispatchArgv(post, f.project.store, f.project.root), /MAIN-PROMPT-NEW/, "the edited main prompt file is reloaded");
+});
