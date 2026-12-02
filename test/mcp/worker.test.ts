@@ -732,6 +732,21 @@ test("Important: ask {body} with no answer times out to pending, at the tool bou
   }
 });
 
+test("a merge-queue child cannot open a question: its doubt belongs in its report (#401)", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1", { role: "reviewer", tags: { queue_child_of: "queue-run" } }));
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    const asked = await c.call("ask", { body: "is this file in scope?" });
+    assertToolFailed(asked);
+    assert.match(JSON.stringify(asked), /merge-queue child/);
+  } finally {
+    await c.close();
+  }
+});
+
 test("Minor: ask {id} on an expired question returns expired at the tool boundary, without hanging", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1", { deadline_at: Date.now() + 100 }));

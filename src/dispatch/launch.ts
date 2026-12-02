@@ -4,7 +4,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import { fileURLToPath } from "node:url";
 import { MERGE_QUEUE_ROLE, type Config, type Role, type Tier } from "../config/schema.ts";
 import { mintToken } from "../inbox/tokens.ts";
-import { frame } from "../inbox/framing.ts";
+import { frame, QUEUE_CHILD_NO_ASK } from "../inbox/framing.ts";
 import { bindTask, validateTask } from "../tasks/tree.ts";
 import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { isBusy } from "../store/sqlite.ts";
@@ -671,8 +671,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   try { first = store.tx(() => {
     const bound = o.task ? bindTask(store, o.task, run.id, now) : undefined;
     if (bound) run.task_tree = bound.tree_id;
+    const given = o.queueChildOf !== undefined ? `${o.brief}\n\n${QUEUE_CHILD_NO_ASK}` : o.brief;
     const brief = bound ? `${frame({ id: bound.task.id, kind: "task", from: bound.task.created_by,
-      body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
+      body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${given}` : given;
     const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees, mcpUrl);
     writeFileSync(run.brief_path, brief);
     const commands = commandsFor(ctx, run, a);

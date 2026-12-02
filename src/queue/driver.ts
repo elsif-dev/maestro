@@ -43,6 +43,8 @@ const BATCH_CHILD_POLL_SECONDS = 10;
 // A live QA row is re-resolved on this short, injected sleep so the same `dispatched` memo row is
 // waited on in this process, rather than concluding a generation and starting another driver.
 const BISECT_POLL_MS = 250;
+/** Between polls of a run blocked on an ask: its open question makes every wait return at once. */
+const ASKED_POLL_MS = 5000;
 export const DRIVER_STALE_HEARTBEAT_MS = 10 * 60_000;
 const STALLED_NEXT_STEP = "fix the cause, then run merge_queue_resume (maestro queue resume)";
 // The same 120 as the role dispatch's `timeoutMin: 120`, reused as the fresh bisect budget.
@@ -52,7 +54,7 @@ export type DriverDeps = {
   spawnDriver: (o: { argv: string[]; cwd: string; logPath: string; env: Record<string, string> }) => Promise<{ pid: number; start: string }>;
   processAlive: (pid: number, start: string) => Promise<Alive>;
   dispatch: (ctx: Ctx, o: DispatchOpts) => Promise<{ run_id: string }>;
-  wait: (ctx: Ctx, ids: string[], forSeconds: number) => Promise<Pick<WaitResult, "reports" | "pending">>;
+  wait: (ctx: Ctx, ids: string[], forSeconds: number) => Promise<Pick<WaitResult, "reports" | "pending"> & { questions?: WaitResult["questions"] }>;
   stop: StopSeam;
   resolve: (batch: MergeQueueBatch, ids: readonly number[], base: string, ports: ResolvePorts) => Promise<ResolveResult>;
   // Present only for test seams that prove takeover never reaches for the operator abort helper.
@@ -613,7 +615,25 @@ function batchMainRef(ctx: Ctx, paths: readonly string[], batch: MergeQueueBatch
  *            run from takeover until it concludes.
  * `exit`     a real abort: leave the driver, which the abort check at the top of that loop owns.
  */
-type TakeOverDecision = { kind: "proceed" | "continue" | "restart" | "prepare" | "exit" | "precondition" };
+type TakeOverDecision =
+  | { kind: "proceed" | "continue" | "restart" | "prepare" | "exit" | "precondition" }
+  | { kind: "wait"; runIds: string[] };
+
+/**
+ * The batch's own runs that have not concluded: its qa and each unsettled member's reviewer,
+ * including one blocked on an `ask`. A takeover while one is live stops the drain that owns it and
+ * hands resolve a member with no verdict, which can only return `precondition` until the driver
+ * stalls itself (#401). `wait` (the decision below) holds the takeover until they conclude.
+ */
+function liveBatchRuns(ctx: Ctx, batch: MergeQueueBatch): string[] {
+  const open = batch.members.filter(member => !member.removed_at
+    && !settledStates.includes(ctx.store.mergeQueue.get(member.entry_id)?.state ?? ""));
+  const ids = new Set([batch.qa_run_id, ...open.map(member => member.review_run_id)]);
+  return [...ids].filter((id): id is string => {
+    const run = id ? ctx.store.getRun(id) : undefined;
+    return run !== undefined && run.concluded_at === undefined;
+  });
+}
 
 function hasLiveBisectQa(ctx: Ctx, batchId: number): boolean {
   const cursor = ctx.store.mergeQueue.batches.readOpen({ id: batchId })?.resolve_cursor;
@@ -673,6 +693,8 @@ async function takeOverBisect(
   // A `pr_merge` is in flight inside mergeBatch: do not stop the run and do not resolve. Let the
   // normal driver flow wait for / resume that run; the next generation rechecks readiness.
   if (mergingMember(ctx, batch)) return { kind: "proceed" };
+  const live = liveBatchRuns(ctx, batch);
+  if (live.length) return { kind: "wait", runIds: live };
   const initialIds = survivorIds(batch);
   if (!initialIds.length) return { kind: "continue" };
 
@@ -986,6 +1008,29 @@ async function awaitBatchChildren(
     if (!live.length) return polls || ids.some(id => qa.has(id) && qaWaitStatus(result, id) === "concluded") ? "settled" : "none";
     if (!polls) o.writeLine(`[QUEUE WAIT] batch runs still live: ${live.join(", ")}`);
     if (result.pending.length === ids.length) await beating.sleep(250);
+  }
+}
+
+/**
+ * Waits, with a fresh heartbeat, until a bisect-ready batch's own runs conclude, so the takeover
+ * that follows sees every member's verdict (#401). Waiting is what concludes a finished run. A run
+ * blocked on an `ask` makes each wait return at once, so those polls sleep before the next.
+ * `settled` sends the driver back to the top of its loop; `exit` means the lock moved.
+ */
+async function awaitLiveBatchRuns(
+  ctx: Ctx, deps: DriverDeps, batchId: number, o: { driverId: string; generation: number; writeLine: (line: string) => void },
+): Promise<"settled" | "exit"> {
+  const beating = withHeartbeat(ctx, deps, o.driverId, o.generation);
+  for (let polls = 0; ; polls++) {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== o.driverId || lock.generation !== o.generation) return "exit";
+    const batch = ctx.store.mergeQueue.batches.readOpen({ id: batchId });
+    const ids = batch ? liveBatchRuns(ctx, batch) : [];
+    if (!ids.length) return "settled";
+    if (!polls) o.writeLine(`[QUEUE WAIT] batch ${batchId} runs still live before takeover: ${ids.join(", ")}`);
+    const result = await beating.wait(ctx, ids, BATCH_CHILD_POLL_SECONDS);
+    if (!ids.some(id => qaWaitStatus(result, id) === "live")) return "settled";
+    if (result.pending.length === ids.length) await beating.sleep(result.questions?.length ? ASKED_POLL_MS : BISECT_POLL_MS);
   }
 }
 
@@ -1310,6 +1355,10 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       const decision = await takeOverBisect(ctx, deps, readyBatch, lock, generation, paths, writeLine, o.driverId);
       if (decision.kind === "exit") return;
       if (decision.kind === "restart") continue driverLoop;
+      if (decision.kind === "wait") {
+        if (await awaitLiveBatchRuns(ctx, deps, readyBatch.id, { driverId: o.driverId, generation, writeLine }) === "exit") return;
+        continue driverLoop;
+      }
       if (decision.kind === "precondition") {
         if (++preconditionGenerations >= 2) {
           stallDriver(ctx, o.driverId, generation, "bisect precondition persisted across generations");
@@ -1430,6 +1479,7 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     let finalReport: WaitResult["reports"][number] | undefined;
     let settledByBisect = false;
     let generationRestarted = false;
+    let heldTakeover = false;
     for (;;) {
       emitStates();
       tailAttempt();
@@ -1450,6 +1500,11 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
         const decision = await takeOverBisect(ctx, deps, readyNow, currentLock, generation, paths, writeLine, o.driverId);
         if (decision.kind === "exit") return;
         if (decision.kind === "restart") { generationRestarted = true; break; }
+        // The drain owns the batch's live runs (one may be blocked on an ask): keep it and poll it.
+        if (decision.kind === "wait") {
+          if (!heldTakeover) writeLine(`[QUEUE WAIT] batch ${readyNow.id} runs still live; takeover held: ${decision.runIds.join(", ")}`);
+          heldTakeover = true;
+        }
         if (decision.kind === "precondition") {
           if (++preconditionGenerations >= 2) {
             stallDriver(ctx, o.driverId, generation, "bisect precondition persisted across generations");

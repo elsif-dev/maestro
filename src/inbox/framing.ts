@@ -13,3 +13,10 @@ export function frame(message: { id: string; kind: string; from: string; body: s
     .replace(/<\/maestro-message/giu, "&lt;/maestro-message");
   return `<maestro-message id="${message.id}" kind="${message.kind}" from="${message.from}" untrusted="true">\n${body}\n</maestro-message>`;
 }
+
+/**
+ * Appended to a merge-queue child's brief (#401). A child's question reaches the PR owner's
+ * controller, which the drain that is waiting on it can neither see nor answer, so the batch stalls
+ * behind it. A child reports its doubt instead, and the drain bounces on it.
+ */
+export const QUEUE_CHILD_NO_ASK = "You are a merge-queue child run: never call `ask`, since nobody can answer it before the queue needs your result. If something is unclear, state the doubt in your report and choose the result that holds the PR back (a reviewer ends with `Verdict: changes`).";
