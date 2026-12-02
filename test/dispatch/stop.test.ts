@@ -233,3 +233,39 @@ test("#408 stopping a live run concludes it even when nobody waits on it afterwa
     worker.kill("SIGKILL");
   }
 });
+
+test("#408 stop does not conclude an ended run on a rerun attempt another waiter just recorded", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const t0 = ctx.now();
+  const id = "rerun-race";
+  const brief_path = join(p.runsDir, `${id}.brief.md`);
+  writeFileSync(brief_path, "brief");
+  p.store.insertRun({
+    id, role: "reviewer", requested_tier: "free-cloud", label: "", tags: {}, brief_path,
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: undefined,
+    created_at: t0 - 60_000, status: "running",
+  } as unknown as Parameters<typeof p.store.insertRun>[0]);
+  const attempt = (n: number) => ({
+    run_id: id, n, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle",
+    argv: [], env: {}, mux: "none" as const, log_path: join(p.runsDir, `${id}.${n}.jsonl`),
+  });
+  p.store.insertAttempt(attempt(1));
+  p.store.casAttempt(id, 1, {}, { launched_at: t0 - 50_000, pid: 999_999, exit_code: 1, ended_at: t0 - 10_000, error_kind: "rate_limited" });
+  // A waiter judged attempt 1 retryable and records attempt 2 while stop is concluding.
+  const attempts = p.store.attempts.bind(p.store);
+  let raced = false;
+  (p.store as unknown as { attempts: typeof attempts }).attempts = (runId: string) => {
+    const rows = attempts(runId);
+    if (!raced && runId === id && rows.length === 1 && rows[0]!.exit_code !== undefined) {
+      raced = true;
+      p.store.insertAttempt(attempt(2));
+    }
+    return rows;
+  };
+
+  const out = await stop(ctx, [id]);
+  assert.deepEqual(out.already_ended, [id]);
+  assert.ok(raced, "the rerun landed during stop");
+  assert.equal(p.store.getRun(id)!.concluded_at, undefined, "the run is left to the waiter hosting attempt 2");
+});

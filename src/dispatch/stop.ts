@@ -24,16 +24,26 @@ function leaseDeps(ctx: Ctx): LeaseDeps {
 }
 
 /**
- * Builds and persists the report of a run whose last attempt has ended, then finishes its
- * worktree. A no-op once concluded: `concludeRun` claims the conclusion exactly once.
+ * Builds and persists the report of a run on its ended attempt `judged`, then finishes its
+ * worktree. Like the waiter's own conclusion, it does nothing when another waiter recorded a
+ * newer attempt meanwhile (a rerun it is about to host) or the run is already concluded.
  */
-async function concludeEnded(ctx: Ctx, id: string, now: number): Promise<void> {
+async function concludeEnded(ctx: Ctx, id: string, judged: number, now: number): Promise<void> {
   const { store } = ctx;
-  const attempts = store.attempts(id);
-  if (attempts.length) attempts[attempts.length - 1] = resolveAttemptLoadVerdict(ctx, store.getRun(id)!, attempts.at(-1)!);
-  const report = buildReport(store.getRun(id)!, attempts, attempt => runtimeFor(attempt.runtime).parse(existsSync(attempt.log_path) ? readFileSync(attempt.log_path, "utf8") : ""), ctx.cfg.mainCheckout, now);
-  concludeRun(store, id, { status: report.status, report }, now);
-  await finishWorktree(ctx, id);
+  // Ended attempts' logs are final: parse them before taking the write lock (#137).
+  const parsed = new Map(store.attempts(id).map(attempt => [attempt.n,
+    runtimeFor(attempt.runtime).parse(existsSync(attempt.log_path) ? readFileSync(attempt.log_path, "utf8") : "")]));
+  const concluded = store.tx(() => {
+    const attempts = store.attempts(id);
+    const last = attempts.at(-1);
+    const run = store.getRun(id);
+    if (!run || !last || last.n !== judged || last.exit_code === undefined) return false;
+    attempts[attempts.length - 1] = resolveAttemptLoadVerdict(ctx, run, last);
+    const report = buildReport(run, attempts, attempt => parsed.get(attempt.n)
+      ?? runtimeFor(attempt.runtime).parse(existsSync(attempt.log_path) ? readFileSync(attempt.log_path, "utf8") : ""), ctx.cfg.mainCheckout, now);
+    return concludeRun(store, id, { status: report.status, report }, now);
+  });
+  if (concluded) await finishWorktree(ctx, id);
 }
 
 /**
@@ -57,7 +67,7 @@ export async function stop(ctx: Ctx, ids: string[], reason?: string): Promise<{ 
     const a = store.attempts(id).at(-1);
     if (run.concluded_at !== undefined || !a || a.exit_code !== undefined) {
       already_ended.push(id);
-      if (run.concluded_at === undefined && a) pending.push(concludeEnded(ctx, id, ctx.now()).catch(() => undefined));
+      if (run.concluded_at === undefined && a) pending.push(concludeEnded(ctx, id, a.n, ctx.now()).catch(() => undefined));
       continue;
     }
     stopped.push(id);
@@ -86,7 +96,7 @@ export async function stop(ctx: Ctx, ids: string[], reason?: string): Promise<{ 
         const waitMs = waitStarted == null ? 0 : Math.max(0, now - waitStarted);
         store.casAttempt(id, a.n, { exit_code: undefined }, { exit_code: 137, ended_at: now });
         store.casRun(id, {}, { lease_wait_ms: (store.getRun(id)?.lease_wait_ms ?? 0) + waitMs, lease_wait_until: null });
-        await concludeEnded(ctx, id, now);
+        await concludeEnded(ctx, id, a.n, now);
       })());
       continue;
     }
