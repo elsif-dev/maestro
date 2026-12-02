@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { approvalMessage } from "../../src/feature/stages.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
@@ -198,4 +198,65 @@ test("checks distinguish pending and failing names; tracker errors fail only the
   const r = await f.run();
   assert.deepEqual(gate(r.gates, "blocking-issues"), { name: "blocking-issues", ok: false, detail: "tracker unavailable" });
   assert.equal(gate(r.gates, "reviewer").ok, true);
+});
+
+test("#412: a batch member's approval carries to its restacked head when its own diff is unchanged", async t => {
+  const f = fixture(t, false);
+  const root = f.p.root;
+  // Build the stack commits in a second worktree: the fake gh keeps its state in the repo root.
+  const scratch = join(root, "..", `${basename(root)}-stack`);
+  git(root, "worktree", "add", "-q", "--detach", scratch);
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const base1 = git(root, "rev-parse", "HEAD");
+  git(scratch, "checkout", "-qb", "member");
+  write(scratch, "member.txt", "member change\n"); commit(scratch, "member");
+  const source = git(scratch, "rev-parse", "HEAD");
+  // The first stacked head: the member merged onto main at base1, as the queue reviewer saw it.
+  git(scratch, "checkout", "-q", "--detach", base1);
+  git(scratch, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "stack 1", source);
+  const reviewedHead = git(scratch, "rev-parse", "HEAD");
+  const reviewedTree = git(scratch, "rev-parse", "HEAD^{tree}");
+  // Main moves on; the restack merges the same member onto the new main.
+  git(scratch, "checkout", "-q", "--detach", base1);
+  write(scratch, "main.txt", "main moved\n"); commit(scratch, "main moves");
+  const base2 = git(scratch, "rev-parse", "HEAD");
+  git(scratch, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "stack 2", source);
+  const stacked = git(scratch, "rev-parse", "HEAD");
+  const stackedTree = git(scratch, "rev-parse", "HEAD^{tree}");
+  assert.notEqual(stackedTree, reviewedTree);
+  const pull = f.fake.state().pulls![0]!;
+  f.fake.set({ pulls: [{ ...pull, sha: stacked }] });
+
+  const store = f.p.store;
+  store.insertRun({ id: "queue-review", role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: root, cwd: root, timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: 100, report: { result: "verdict: approve" } } satisfies Run);
+  store.insertAttempt({ run_id: "queue-review", n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", ended_at: 100, tree: reviewedTree, head: reviewedHead } satisfies Attempt);
+  const run = () => evaluateGates(f.d, { worktree: root, pr: 1, localHead: stacked });
+
+  // Without a batch row vouching for the restack, the exact-tree rule still applies.
+  assert.equal(gate((await run()).gates, "reviewer").detail, `reviewer approved tree ${reviewedTree.slice(0, 7)}, head tree is ${stackedTree.slice(0, 7)}`);
+
+  const entry = store.mergeQueue.insert({ pr: 1, branch: "member", worktree: root, report_to: "o", enqueued_at: 1, state: "merging", updated_at: 1 });
+  const batch = store.mergeQueue.batches.open({ base_tree: git(root, "rev-parse", `${base2}^{tree}`), entry_ids: [entry.id], at: 2 });
+  assert.equal(store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: entry.id, expected_tree: stackedTree }], 3), true);
+  assert.equal(store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, "queue-review", 4), true);
+  assert.equal(store.mergeQueue.batches.recordHead(batch.id, entry.id, stacked, 5), true);
+  const carried = gate((await run()).gates, "reviewer");
+  assert.equal(carried.ok, true, carried.detail);
+  assert.match(carried.detail, /restack/);
+
+  // A restacked head whose member diff changed is not covered by the old approval.
+  git(scratch, "checkout", "-q", "--detach", base2);
+  write(scratch, "member.txt", "a different member change\n"); commit(scratch, "other");
+  const other = git(scratch, "rev-parse", "HEAD");
+  git(scratch, "checkout", "-q", "--detach", base2);
+  git(scratch, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "stack 3", other);
+  const changed = git(scratch, "rev-parse", "HEAD");
+  const changedTree = git(scratch, "rev-parse", "HEAD^{tree}");
+  f.fake.set({ pulls: [{ ...pull, sha: changed }] });
+  assert.equal(store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: entry.id, expected_tree: changedTree }], 6), true);
+  assert.equal(store.mergeQueue.batches.clearHeads(batch.id, [entry.id], 7), true);
+  assert.equal(store.mergeQueue.batches.recordHead(batch.id, entry.id, changed, 8), true);
+  const refused = gate((await evaluateGates(f.d, { worktree: root, pr: 1, localHead: changed })).gates, "reviewer");
+  assert.equal(refused.ok, false);
+  assert.match(refused.detail, /reviewer approved tree/);
 });
