@@ -109,9 +109,10 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
 
 /**
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
- * (store, config) is opened lazily and by whoever owns the environment.
+ * (store, config) is opened lazily and by whoever owns the environment. A call that acts
+ * in another directory passes it as `cwd`, so that checkout's own config applies (#387).
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined, lease?: ControllerLeaseDeps, resolveCaller?: CallerIdentityResolver): McpServer {
+export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined, lease?: ControllerLeaseDeps, resolveCaller?: CallerIdentityResolver): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
   if (lease) {
     const checkout = controllerCheckout(cwd);
@@ -437,7 +438,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     if (a.setup !== undefined) o.setup = a.setup;
     if (a.test !== undefined) o.test = a.test;
     if (a.task !== undefined) o.task = a.task;
-    return dispatch(getCtx(), o);
+    return dispatch(getCtx(o.cwd), o);
   }));
 
   server.registerTool("wait", {

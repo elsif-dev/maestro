@@ -2,9 +2,9 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { findMainCheckout } from "../config/checkout.ts";
+import { findCheckouts, findMainCheckout } from "../config/checkout.ts";
 import { buildCtx } from "../cli/context.ts";
-import { loadConfig } from "../config/load.ts";
+import { configStale, loadConfig } from "../config/load.ts";
 import { runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resolveToken } from "../inbox/tokens.ts";
 import { controllerCheckout } from "../inbox/controller.ts";
@@ -113,9 +113,9 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   const checkoutMains = new Map<string, { main: string; expires: number }>();
   const hookPaths = new Map<string, { main: string; toplevel: string; expires: number }>();
   // A worktree's own committed config.yml (and its prompt files) applies to calls from that
-  // worktree, as loadConfig(cwd) does for the CLI (#378). Keyed by checkout; the stamp holds the
-  // config mtimes and the project ctx the store and other project-wide state come from.
-  const checkoutCtxs = new Map<string, { base: Ctx; stamp: string; ctx: Ctx }>();
+  // worktree, as loadConfig(cwd) does for the CLI (#378). Keyed by checkout; `base` is the project
+  // ctx the store and other project-wide state come from.
+  const checkoutCtxs = new Map<string, { base: Ctx; ctx: Ctx }>();
   const sessions = new Map<string, McpSession>();
   const inFlight = new Set<Promise<Response>>();
   let draining = false;
@@ -216,17 +216,23 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     return project;
   };
 
-  const mtimeOf = (path: string): number => { try { return statSync(path).mtimeMs; } catch { return -1; } };
-  /** `base` (the main checkout's ctx) with the config `checkout` itself would load. */
+  /**
+   * `base` (the main checkout's ctx) with the config `checkout` itself would load. Reloaded when any
+   * file that config came from changes, role prompt files included (#387).
+   */
   const checkoutCtx = (base: Ctx, checkout: string): Ctx => {
-    const own = join(checkout, ".maestro", "config.yml");
-    if (!existsSync(own) || checkout === realpathSync(base.cfg.mainCheckout)) return base;
-    const stamp = `${mtimeOf(own)}:${mtimeOf(join(base.cfg.dir, "config.local.yml"))}`;
     const cached = checkoutCtxs.get(checkout);
-    if (cached && cached.base === base && cached.stamp === stamp) return cached.ctx;
+    if (cached && cached.base === base && !configStale(cached.ctx.cfg)) return cached.ctx;
+    if (!configStale(base.cfg) && (checkout === realpathSync(base.cfg.mainCheckout) || !existsSync(join(checkout, ".maestro", "config.yml")))) return base;
     const ctx: Ctx = { ...base, cfg: loadConfig(checkout, _o.env) };
-    checkoutCtxs.set(checkout, { base, stamp, ctx });
+    checkoutCtxs.set(checkout, { base, ctx });
     return ctx;
+  };
+  /** The checkout holding a call's `cwd`, resolved against the caller's checkout; the caller's if none. */
+  const cwdCheckout = (checkout: string, cwd: string | undefined): string => {
+    if (cwd === undefined) return checkout;
+    try { return realpathSync(findCheckouts(resolve(checkout, cwd)).toplevel); }
+    catch { return checkout; }
   };
 
   const authenticate = async (req: Request): Promise<{ token: string; checkout: string; project: ProjectCtx; identity: ReturnType<typeof resolveToken> } | Response> => {
@@ -300,7 +306,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
           store: ctx.store, token: auth.token, now: ctx.now, runsDir: runsDir(ctx.cfg),
           askWaitMs: _o.askWaitMs ?? DEFAULT_ASK_WAIT_MS, cfg: workerCtx!.cfg, env: ctx.env, ctx: workerCtx!, resolveCaller, lease: projectLease(ctx),
         })
-        : createControllerServer(() => checkoutCtx(ctx, auth.checkout), auth.identity.checkout!, _o.env,
+        : createControllerServer(cwd => checkoutCtx(ctx, cwdCheckout(auth.checkout, cwd)), auth.identity.checkout!, _o.env,
           { opener: systemOpener(_o.env, process.platform), hasDisplay: hasDisplay(_o.env, process.platform) },
           undefined, projectLease(ctx), resolveCaller);
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true, keepAliveMs: 0,

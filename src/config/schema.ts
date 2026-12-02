@@ -75,6 +75,8 @@ export type Config = {
   mainCheckout: string;
   dir: string;
   configSource?: string;
+  /** Files the load read (config, local config, role prompts) and their mtimes then; -1 when absent. */
+  sources?: Record<string, number>;
 };
 
 export class ConfigError extends Error {
