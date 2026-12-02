@@ -115,6 +115,12 @@ export interface BatchMergeDeps {
     deadlineAt?: number;
     appearMs?: number;
     sleep?: (ms: number) => Promise<void>;
+    /**
+     * Called before each checks read with the PR being polled and when the poll started, then
+     * with `undefined` once the poll ends. The driver uses it to refresh its heartbeat and say
+     * what it waits on (#413).
+     */
+    onWait?: (wait: { pr: number; since: number } | undefined) => void;
   };
 }
 
