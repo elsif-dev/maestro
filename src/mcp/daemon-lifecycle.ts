@@ -102,11 +102,16 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
     if (health && health.pid === record.pid && health.kind === "maestro-mcp-daemon" && health.build === record.build) return "ok";
     return !health && signal.aborted ? "busy" : "mismatch";
   };
-  const reusable = async (record: DaemonRecord | undefined): Promise<EnsureResult | undefined> =>
-    !o.restart && record && record.port === o.port && record.build === o.build && o.isAlive(record.pid) &&
-      await check(record, REUSE_PROBE_MS) !== "mismatch"
-      ? { url: `${baseUrl(record.port)}/mcp`, port: record.port, pid: record.pid, started: false, replaced: false }
-      : undefined;
+  const owns = (record: DaemonRecord) => (o.ownsProcess ?? ownsProcess)({ ...record, root: stateDir }, matcher);
+  const reusable = async (record: DaemonRecord | undefined): Promise<EnsureResult | undefined> => {
+    if (o.restart || !record || record.port !== o.port || record.build !== o.build || !o.isAlive(record.pid)) return undefined;
+    const probe = await check(record, REUSE_PROBE_MS);
+    // A silent daemon is trusted only while its pid still runs this state dir's daemon, so a
+    // recycled pid behind a hung foreign listener is not mistaken for it.
+    if (probe === "ok" || (probe === "busy" && owns(record)))
+      return { url: `${baseUrl(record.port)}/mcp`, port: record.port, pid: record.pid, started: false, replaced: false };
+    return undefined;
+  };
   for (;;) {
     const reused = await reusable(readRecord(path));
     if (reused) return reused;
@@ -129,8 +134,7 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
     if (reused) return reused;
     let replaced = false;
     if (old && o.isAlive(old.pid)) {
-      const own = (o.ownsProcess ?? ownsProcess)({ ...old, root: stateDir }, matcher);
-      if (!own) throw new Error(`MCP daemon port ${o.port} has a record owned by a non-Maestro process (pid ${old.pid})`);
+      if (!owns(old)) throw new Error(`MCP daemon port ${o.port} has a record owned by a non-Maestro process (pid ${old.pid})`);
       o.kill(old.pid, "SIGTERM");
       replaced = true;
       while (o.isAlive(old.pid) && o.clock.now() < deadline) await pause(o.clock, 50);

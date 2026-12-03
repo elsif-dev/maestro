@@ -656,3 +656,15 @@ test("#418 a live same-build record whose port refuses the probe is still replac
   assert.deepEqual(f.signals, [{ pid: first.pid, sig: "SIGTERM" }]);
   assert.equal(second.replaced, true);
 });
+
+test("#418 a timed-out probe on a recycled pid that no longer runs the daemon is not reused", async () => {
+  const f = await lifecycle();
+  await ensureMcpDaemon(f.options);
+  f.options.fetchHealth = (_url, signal) => new Promise(resolve => {
+    signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  f.options.ownsProcess = () => false;
+  await assert.rejects(ensureMcpDaemon(f.options), /non-Maestro process/);
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+});
