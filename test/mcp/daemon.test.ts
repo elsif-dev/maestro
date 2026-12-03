@@ -623,3 +623,36 @@ test("a daemon-served worker acquires a lease, the lease hook allows the covered
     assert.equal((await hook()).hookSpecificOutput.permissionDecision, "deny", "released lease no longer covers the command");
   } finally { await daemon.close(); }
 });
+
+test("#418 a live same-build daemon whose health probe times out is reused, never signalled", async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  const before = readFileSync(recordPath(f.stateDir), "utf8");
+  f.options.fetchHealth = (_url, signal) => new Promise(resolve => {
+    signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(second, { ...first, started: false, replaced: false });
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+  assert.equal(readFileSync(recordPath(f.stateDir), "utf8"), before);
+});
+
+test("#418 a live same-build record whose port answers with another identity is still replaced", async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  f.health.set(first.pid, { build: "build-one", pid: first.pid + 100, kind: "maestro-mcp-daemon" });
+  const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(f.signals, [{ pid: first.pid, sig: "SIGTERM" }]);
+  assert.equal(second.replaced, true);
+  assert.notEqual(second.pid, first.pid);
+});
+
+test("#418 a live same-build record whose port refuses the probe is still replaced", async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  f.health.delete(first.pid);
+  const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(f.signals, [{ pid: first.pid, sig: "SIGTERM" }]);
+  assert.equal(second.replaced, true);
+});
