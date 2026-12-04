@@ -126,6 +126,29 @@ test("a 402 usage balance exhausted error is a capacity failure, so it falls bac
   assert.equal(grok().parse(JSON.stringify({ type: "result", is_error: true, result })).errorKind, "rate_limited");
   for (const other of ["HTTP 402", "status code: 402"]) assert.equal(grok().parse(JSON.stringify({ type: "result", is_error: true, result: other })).errorKind, "rate_limited", other);
 });
+test("#420 grok 2.x refusing --agent is a startup failure that falls back, and says to pin 1.x", () => {
+  // Captured from the real grok 2.0.9 binary run with the 1.x argv.
+  const p = grok().parse(fixture("v2-agent-unsupported"));
+  assert.equal(p.isError, true);
+  assert.equal(p.errorKind, "model_unavailable");
+  assert.match(p.result, /does not support --agent yet/);
+  assert.match(p.result, /grok 2\.x.*pin grok 1\.x/i);
+});
+test("#420 any zero-turn startup failure falls back to another tier", () => {
+  // Captured from the real grok 2.0.9 binary with no login in its GROK_HOME.
+  const p = grok().parse(fixture("not-signed-in"));
+  assert.equal(p.errorKind, "model_unavailable");
+  assert.match(p.result, /Not signed in/);
+  assert.doesNotMatch(p.result, /pin grok 1\.x/);
+});
+test("#420 a failure after the model ran, or with no turn count, stays an ordinary error", () => {
+  for (const extra of [{ num_turns: 3 }, {}, { num_turns: 0, duration_api_ms: 4200 }, { num_turns: 0, usage: { input_tokens: 900, output_tokens: 0 } }]) {
+    const p = grok().parse(JSON.stringify({ type: "result", is_error: true, errors: ["tool crashed"], ...extra }));
+    assert.equal(p.errorKind, undefined, JSON.stringify(extra));
+  }
+  // An earlier, specific kind still wins over the zero-turn fallback.
+  assert.equal(grok().parse(JSON.stringify({ type: "result", is_error: true, num_turns: 0, errors: ["RATE_LIMITED"] })).errorKind, "rate_limited");
+});
 test("no result line leaves isError true", () => assert.equal(grok().parse('{"type":"system","subtype":"init"}').isError, true));
 test("view renders assistant text and tool_use lines like claude", () => {
   const event = JSON.parse(fixture("tool_calls").trim().split("\n")[0]!);
