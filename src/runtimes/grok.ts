@@ -23,6 +23,8 @@ function tokensFrom(usage: Json | undefined): Tokens {
     cache_read: num(usage?.cache_read_input_tokens), cache_write: num(usage?.cache_creation_input_tokens) };
 }
 
+const GROK_2_UNSUPPORTED = "maestro does not support grok 2.x workers yet: pin grok 1.x (for example `mise use -g grok@1.0.100`); see #420.";
+
 export const grok: RuntimeAdapter = {
   name: "grok",
   promptCountsTowardContext: true,
@@ -75,6 +77,7 @@ export const grok: RuntimeAdapter = {
     let isError = true;
     let result = "";
     let tokens = tokensFrom(undefined);
+    let neverStarted = false;
     for (const line of jsonl.split("\n")) {
       let ev: Json | undefined;
       try { ev = obj(JSON.parse(line)); } catch { continue; }
@@ -87,6 +90,8 @@ export const grok: RuntimeAdapter = {
         isError = ev.is_error !== false;
         result = typeof ev.result === "string" && ev.result ? ev.result : Array.isArray(ev.errors) ? ev.errors.filter((x): x is string => typeof x === "string").join("\n") : "";
         tokens = tokensFrom(obj(ev.usage));
+        // No turn, no model time and no tokens: the session never reached the model.
+        neverStarted = ev.num_turns === 0 && num(ev.duration_api_ms) === 0 && Object.values(tokens).every((n) => n === 0);
       }
     }
     let errorKind: ErrorKind | undefined;
@@ -94,6 +99,12 @@ export const grok: RuntimeAdapter = {
       if (/unknown model id|couldn't set model/i.test(result)) errorKind = "model_unavailable";
       else if (RATE_LIMITED.test(result)) errorKind = "rate_limited";
       else if (/context.window|context.length|context exceeded/i.test(result)) errorKind = "context_exceeded";
+      // A session that never started did no work, so another tier can take the run
+      // instead of this runtime failing every dispatch the same way (#420).
+      else if (neverStarted) errorKind = "model_unavailable";
+      // grok 2.x runs headless prompts on its background service, which refuses --agent; the
+      // agent file is the only way 1.x takes the MCP server, hooks and prompt (#420).
+      if (/background service does not support --agent/i.test(result)) result += `\n${GROK_2_UNSUPPORTED}`;
     }
     return { isError, result, tokens, ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}), ...(errorKind ? { errorKind } : {}) };
   },
