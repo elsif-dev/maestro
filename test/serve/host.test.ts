@@ -482,6 +482,33 @@ test('S12 adopts a healthy host with no record and refuses a non-host port occup
   }), /occupied by another process/);
 });
 
+test('#419 a stale serve-host record whose pid was reused is removed instead of blocking startup', async () => {
+  const stateDir = tempDir('maestro-serve-host-stale-pid-');
+  const port = await reservePort();
+  const record = join(stateDir, 'serve-host.json');
+  const foreignPid = 990_001;
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(record, JSON.stringify({ pid: foreignPid, port }));
+  let spawned = false;
+  const killed: number[] = [];
+  const result = await ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => { spawned = true; return { pid: 82 }; },
+    kill: async (pid) => { killed.push(pid); },
+    isAlive: (pid) => pid === foreignPid || pid === 82,
+    ownsProcess: (pid) => pid === 82,
+    fetchHealth: async () => {
+      if (!spawned) throw new Error('host absent');
+      return { kind: 'maestro-serve-host', pid: 82, ready: true };
+    },
+    clock: { now: () => 1_000, sleep: async () => undefined },
+  });
+  assert.equal(result.pid, 82);
+  assert.equal(spawned, true);
+  assert.deepEqual(killed, [], 'the foreign pid must not be killed');
+  assert.equal(JSON.parse(readFileSync(record, 'utf8')).pid, 82);
+});
+
 test('S12 lost register response is safely retried and the project store closes after its final proxy unregister', async (t) => {
   const stateDir = tempDir('maestro-serve-host-s12b-');
   const opened: string[] = [];

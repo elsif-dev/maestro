@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ensureMcpDaemon, type EnsureMcpDaemonOptions, type Health } from "../../src/mcp/daemon-lifecycle.ts";
@@ -622,4 +622,100 @@ test("a daemon-served worker acquires a lease, the lease hook allows the covered
     assert.equal((await call("lease_release", { lease_id: acquired.lease_id })).state, "released");
     assert.equal((await hook()).hookSpecificOutput.permissionDecision, "deny", "released lease no longer covers the command");
   } finally { await daemon.close(); }
+});
+
+test("#418 a live same-build daemon whose health probe times out is reused, never signalled", async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  const before = readFileSync(recordPath(f.stateDir), "utf8");
+  f.options.fetchHealth = (_url, signal) => new Promise(resolve => {
+    signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(second, { ...first, started: false, replaced: false });
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+  assert.equal(readFileSync(recordPath(f.stateDir), "utf8"), before);
+});
+
+test("#418 busy reuse does not hand out a pid while another ensure holds the lock", { timeout: 10_000 }, async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  const before = readFileSync(recordPath(f.stateDir), "utf8");
+  f.options.fetchHealth = (_url, signal) => new Promise(resolve => {
+    signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const other = 9103;
+  f.alive.add(other);
+  const lock = `${recordPath(f.stateDir)}.lock`;
+  writeFileSync(lock, String(other));
+  const pending = ensureMcpDaemon(f.options);
+  await assert.rejects(bounded(pending), /did not settle/);
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+  f.alive.delete(other);
+  rmSync(lock, { force: true });
+  const second = await pending;
+  assert.deepEqual(second, { ...first, started: false, replaced: false });
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+  assert.equal(readFileSync(recordPath(f.stateDir), "utf8"), before);
+});
+
+test("#418 a live same-build record whose port answers with another identity is still replaced", async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  f.health.set(first.pid, { build: "build-one", pid: first.pid + 100, kind: "maestro-mcp-daemon" });
+  const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(f.signals, [{ pid: first.pid, sig: "SIGTERM" }]);
+  assert.equal(second.replaced, true);
+  assert.notEqual(second.pid, first.pid);
+});
+
+test("#418 a live same-build record whose port refuses the probe is still replaced", async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  f.health.delete(first.pid);
+  const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(f.signals, [{ pid: first.pid, sig: "SIGTERM" }]);
+  assert.equal(second.replaced, true);
+});
+
+test("#419 a live record whose pid belongs to another process is replaced without killing it", async () => {
+  const f = await lifecycle();
+  const foreign = 9101;
+  f.alive.add(foreign);
+  f.options.ownsProcess = () => false;
+  mkdirSync(join(f.stateDir, "maestro"), { recursive: true });
+  writeFileSync(recordPath(f.stateDir), JSON.stringify({ port: f.port, pid: foreign, started_at: 1, build: f.options.build }));
+  const started = await ensureMcpDaemon(f.options);
+  assert.equal(started.started, true);
+  assert.notEqual(started.pid, foreign);
+  assert.equal(f.alive.has(foreign), true, "the foreign pid must not be killed");
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+  assert.equal(JSON.parse(readFileSync(recordPath(f.stateDir), "utf8")).pid, started.pid);
+});
+
+test("#419 a stale record and a foreign listener still refuse startup without killing the recorded pid", async () => {
+  const f = await lifecycle();
+  const foreign = 9102;
+  f.alive.add(foreign);
+  f.options.ownsProcess = () => false;
+  mkdirSync(join(f.stateDir, "maestro"), { recursive: true });
+  const listener = createServer((_req, res) => { res.writeHead(200); res.end("{}"); });
+  await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = listener.address();
+    assert.ok(address && typeof address !== "string");
+    f.options.port = address.port;
+    f.options.fetchHealth = async () => null;
+    writeFileSync(recordPath(f.stateDir), JSON.stringify({ port: address.port, pid: foreign, started_at: 1, build: f.options.build }));
+    await assert.rejects(ensureMcpDaemon(f.options), /occupied by another process/);
+    assert.equal(f.alive.has(foreign), true, "the foreign pid must not be killed");
+    assert.deepEqual(f.signals, []);
+    assert.equal(f.spawned.length, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+  }
 });

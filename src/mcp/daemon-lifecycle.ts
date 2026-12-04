@@ -70,6 +70,15 @@ async function defaultFetchHealth(url: string, signal: AbortSignal): Promise<Hea
   } catch { return null; }
 }
 
+/** Busy reuse is safe only when this process holds the lock, or nobody does. */
+function busyLockAllowsReuse(lockPath: string): boolean {
+  try {
+    return Number(readFileSync(lockPath, "utf8")) === process.pid;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 function readRecord(path: string): DaemonRecord | undefined {
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"));
@@ -90,14 +99,32 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
   const waitMs = o.startupWaitMs ?? STARTUP_WAIT_MS;
   const matcher = matching(stateDir);
   const fetchHealth = o.fetchHealth ?? defaultFetchHealth;
-  const check = async (record: DaemonRecord, timeout: number) => {
-    const health = await fetchHealth(`${baseUrl(record.port)}/__maestro`, AbortSignal.timeout(timeout));
-    return health && health.pid === record.pid && health.kind === "maestro-mcp-daemon" && health.build === record.build ? undefined : `identity/conflict on port ${record.port}`;
+  /**
+   * Probe a recorded daemon. A probe that runs out of time on a live process is "busy", not a
+   * mismatch: a daemon whose event loop is blocked still owns its record, and replacing it drops
+   * every connected client (#418). Only a positive answer that names another identity, or no
+   * maestro answer at all before the deadline, counts as a mismatch.
+   */
+  const check = async (record: DaemonRecord, timeout: number): Promise<"ok" | "busy" | "mismatch"> => {
+    const signal = AbortSignal.timeout(timeout);
+    const health = await fetchHealth(`${baseUrl(record.port)}/__maestro`, signal);
+    if (health && health.pid === record.pid && health.kind === "maestro-mcp-daemon" && health.build === record.build) return "ok";
+    return !health && signal.aborted ? "busy" : "mismatch";
+  };
+  const owns = (record: DaemonRecord) => (o.ownsProcess ?? ownsProcess)({ ...record, root: stateDir }, matcher);
+  const reusable = async (record: DaemonRecord | undefined): Promise<EnsureResult | undefined> => {
+    if (o.restart || !record || record.port !== o.port || record.build !== o.build || !o.isAlive(record.pid)) return undefined;
+    const probe = await check(record, REUSE_PROBE_MS);
+    // A silent daemon is trusted only while its pid still runs this state dir's daemon, so a
+    // recycled pid behind a hung foreign listener is not mistaken for it. A busy probe also
+    // waits when another ensure holds the lock: that holder may be SIGTERMing this pid.
+    if (probe === "ok" || (probe === "busy" && owns(record) && busyLockAllowsReuse(lock)))
+      return { url: `${baseUrl(record.port)}/mcp`, port: record.port, pid: record.pid, started: false, replaced: false };
+    return undefined;
   };
   for (;;) {
-    const old = readRecord(path);
-    if (!o.restart && old && old.port === o.port && old.build === o.build && o.isAlive(old.pid) && await check(old, REUSE_PROBE_MS) === undefined)
-      return { url: `${baseUrl(old.port)}/mcp`, port: old.port, pid: old.pid, started: false, replaced: false };
+    const reused = await reusable(readRecord(path));
+    if (reused) return reused;
     try { writeFileSync(lock, String(process.pid), { flag: "wx" }); break; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -113,12 +140,15 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
   const deadline = o.clock.now() + waitMs;
   try {
     const old = readRecord(path);
-    if (!o.restart && old && old.port === o.port && old.build === o.build && o.isAlive(old.pid) && await check(old, REUSE_PROBE_MS) === undefined)
-      return { url: `${baseUrl(old.port)}/mcp`, port: old.port, pid: old.pid, started: false, replaced: false };
+    const reused = await reusable(old);
+    if (reused) return reused;
     let replaced = false;
-    if (old && o.isAlive(old.pid)) {
-      const own = (o.ownsProcess ?? ownsProcess)({ ...old, root: stateDir }, matcher);
-      if (!own) throw new Error(`MCP daemon port ${o.port} has a record owned by a non-Maestro process (pid ${old.pid})`);
+    const ownedLive = old !== undefined && o.isAlive(old.pid) && owns(old);
+    // A record whose pid now runs some other process is stale (the pid was reused after a
+    // reboot). Remove it and fall through: never kill the foreign pid, and let the port checks
+    // decide whether an existing daemon can be adopted or a foreign listener blocks startup.
+    if (old !== undefined && o.isAlive(old.pid) && !ownedLive) rmSync(path, { force: true });
+    if (old !== undefined && ownedLive) {
       o.kill(old.pid, "SIGTERM");
       replaced = true;
       while (o.isAlive(old.pid) && o.clock.now() < deadline) await pause(o.clock, 50);

@@ -36,7 +36,7 @@ import { restackSurvivors } from "../queue/batch-restack.ts";
 import { classifyQa, type WorkerBatchSeams } from "../queue/boundaries.ts";
 import { batchQaDispatchOptions, batchReviewerDispatchOptions, reviewerBriefWithStackScope } from "../queue/retest-dispatch.ts";
 import { createStackGitBoundary } from "../queue/stack-git.ts";
-import { git as worktreeGit } from "../worktree/worktree.ts";
+import { git as worktreeGit, gitAsync } from "../worktree/worktree.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { realProbe } from "../routing/probe.ts";
@@ -770,10 +770,10 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     const entry = claimedEntry(ctx, run);
     entryCwd(entry, a.cwd);
     try {
-      execFileSync("git", ["-C", entry.worktree, "fetch", "origin"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+      await gitAsync(entry.worktree, ctx.env, "fetch", "origin");
     } catch (error) {
-      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
-      throw new QueueDenied(`pr_fetch: git fetch failed${stderr ? `: ${stderr}` : ""}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new QueueDenied(`pr_fetch: git fetch failed${reason ? `: ${reason}` : ""}`);
     }
     return { fetched: true };
   }));
@@ -796,10 +796,10 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     catch { throw new QueueDenied(`pr_push: cannot determine current branch in ${entry.worktree}`); }
     if (branch !== entry.branch) throw new QueueDenied(`pr_push: current branch ${branch} does not match claimed branch ${entry.branch}`);
     try {
-      execFileSync("git", ["-C", entry.worktree, "push", "origin", `HEAD:refs/heads/${entry.branch}`], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+      await gitAsync(entry.worktree, ctx.env, "push", "origin", `HEAD:refs/heads/${entry.branch}`);
     } catch (error) {
-      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
-      throw new QueueDenied(`pr_push: git push failed${stderr ? `: ${stderr}` : ""}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new QueueDenied(`pr_push: git push failed${reason ? `: ${reason}` : ""}`);
     }
     return { pushed: true, branch };
   }));

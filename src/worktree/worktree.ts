@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -31,9 +31,28 @@ export function git(checkout: string, env: Record<string, string>, ...args: stri
   }
 }
 
+/** Like `git`, but keeps the caller's event loop free for network operations such as fetch and push. */
+export function gitAsync(checkout: string, env: Record<string, string>, ...args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile("git", ["-C", checkout, ...args], { env, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER }, (error, stdout, stderr) => {
+      if (!error) {
+        resolve(String(stdout ?? "").trim());
+        return;
+      }
+      const failure = error as { status?: number; code?: string | number; message?: string };
+      const output = String(stderr ?? "").trim();
+      const wrapped = new WorktreeError(output || failure.message || String(failure.code ?? "") || `git exited with status ${failure.status ?? "unknown"}`);
+      wrapped.status = typeof failure.status === "number" ? failure.status : typeof failure.code === "number" ? failure.code : undefined;
+      reject(wrapped);
+    });
+    // Match the sync helper's ignored stdin: a prompt reading stdin gets EOF instead of hanging.
+    child.stdin?.end();
+  });
+}
+
 /** Fetches `mainRef` from `origin` so a later `origin/<mainRef>` read sees its current tip. */
-export function fetchOrigin(checkout: string, env: Record<string, string>, mainRef: string): void {
-  git(checkout, env, "fetch", "origin", mainRef);
+export function fetchOriginAsync(checkout: string, env: Record<string, string>, mainRef: string): Promise<void> {
+  return gitAsync(checkout, env, "fetch", "origin", mainRef).then(() => undefined);
 }
 
 export function gitWithInput(checkout: string, env: Record<string, string>, input: string, ...args: string[]): string {
