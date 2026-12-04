@@ -67,7 +67,7 @@ function readMain(deps: Deps): string | undefined {
 
 /** Fetch, then read. A fetch failure is the same missing-main result as a `mainTree` throw. */
 async function readFreshMain(deps: Deps): Promise<string | undefined> {
-  try { await deps.fetchMain?.(); }
+  try { await deps.refreshMain?.(); }
   catch { return undefined; }
   return readMain(deps);
 }

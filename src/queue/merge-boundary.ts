@@ -2,7 +2,7 @@ import { fetchOriginAsync, git } from "../worktree/worktree.ts";
 import type { CreateMergeBoundary } from "./boundaries.ts";
 
 export const createMergeBoundary: CreateMergeBoundary = deps => ({
-  fetchMain() {
+  refreshMain() {
     return fetchOriginAsync(deps.repo, deps.env, deps.mainRef);
   },
   mainTree() {
