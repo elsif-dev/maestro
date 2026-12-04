@@ -794,7 +794,7 @@ OpenCode has no OS sandbox, so Maestro confines workers with permission rules in
 
 Install the `grok` CLI and make it available on `PATH`. Maestro detects it with `grok --version` and checks runtime availability by probing `grok` on `PATH`. Authenticate with `grok login`, or provide `XAI_API_KEY` to the worker environment.
 
-Maestro supports Grok 1.x only; pin it, for example with `mise use -g grok@1.0.100`. Grok 2.x runs headless prompts on its background service, which refuses the `--agent` file that carries each worker's prompt, MCP server and hooks. Grok 2.0.9 cannot take those per run any other way. When a Grok attempt fails before its first turn, as every attempt on 2.x does, Maestro counts it as `model_unavailable` and moves the run to the role's next candidate or a higher tier. On 2.x, the report says to pin 1.x.
+Maestro supports Grok 1.x only; pin it, for example with `mise use -g grok@1.0.100`. Grok 2.x runs headless prompts on its background service, which refuses the `--agent` file that carries each worker's role prompt, MCP server and hooks. Grok 2.0.9 cannot take those per run any other way. When a Grok attempt fails before its first turn, as every attempt on 2.x does, Maestro counts it as `model_unavailable` and moves the run to the role's next candidate or a higher tier. On 2.x, the report says to pin 1.x.
 
 For example, these tier entries match this repo's Grok models and context size. Grok Build does not report prices in the CLI, so the per-million token prices are placeholders for cost reporting:
 
