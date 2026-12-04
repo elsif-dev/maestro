@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ensureMcpDaemon, type EnsureMcpDaemonOptions, type Health } from "../../src/mcp/daemon-lifecycle.ts";
@@ -657,14 +657,41 @@ test("#418 a live same-build record whose port refuses the probe is still replac
   assert.equal(second.replaced, true);
 });
 
-test("#418 a timed-out probe on a recycled pid that no longer runs the daemon is not reused", async () => {
+test("#419 a live record whose pid belongs to another process is replaced without killing it", async () => {
   const f = await lifecycle();
-  await ensureMcpDaemon(f.options);
-  f.options.fetchHealth = (_url, signal) => new Promise(resolve => {
-    signal.addEventListener("abort", () => resolve(null), { once: true });
-  });
+  const foreign = 9101;
+  f.alive.add(foreign);
   f.options.ownsProcess = () => false;
-  await assert.rejects(ensureMcpDaemon(f.options), /non-Maestro process/);
+  mkdirSync(join(f.stateDir, "maestro"), { recursive: true });
+  writeFileSync(recordPath(f.stateDir), JSON.stringify({ port: f.port, pid: foreign, started_at: 1, build: f.options.build }));
+  const started = await ensureMcpDaemon(f.options);
+  assert.equal(started.started, true);
+  assert.notEqual(started.pid, foreign);
+  assert.equal(f.alive.has(foreign), true, "the foreign pid must not be killed");
   assert.deepEqual(f.signals, []);
   assert.equal(f.spawned.length, 1);
+  assert.equal(JSON.parse(readFileSync(recordPath(f.stateDir), "utf8")).pid, started.pid);
+});
+
+test("#419 a stale record and a foreign listener still refuse startup without killing the recorded pid", async () => {
+  const f = await lifecycle();
+  const foreign = 9102;
+  f.alive.add(foreign);
+  f.options.ownsProcess = () => false;
+  mkdirSync(join(f.stateDir, "maestro"), { recursive: true });
+  const listener = createServer((_req, res) => { res.writeHead(200); res.end("{}"); });
+  await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = listener.address();
+    assert.ok(address && typeof address !== "string");
+    f.options.port = address.port;
+    f.options.fetchHealth = async () => null;
+    writeFileSync(recordPath(f.stateDir), JSON.stringify({ port: address.port, pid: foreign, started_at: 1, build: f.options.build }));
+    await assert.rejects(ensureMcpDaemon(f.options), /occupied by another process/);
+    assert.equal(f.alive.has(foreign), true, "the foreign pid must not be killed");
+    assert.deepEqual(f.signals, []);
+    assert.equal(f.spawned.length, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+  }
 });

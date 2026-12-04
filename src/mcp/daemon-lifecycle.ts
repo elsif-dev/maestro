@@ -133,8 +133,12 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
     const reused = await reusable(old);
     if (reused) return reused;
     let replaced = false;
-    if (old && o.isAlive(old.pid)) {
-      if (!owns(old)) throw new Error(`MCP daemon port ${o.port} has a record owned by a non-Maestro process (pid ${old.pid})`);
+    const ownedLive = old !== undefined && o.isAlive(old.pid) && owns(old);
+    // A record whose pid now runs some other process is stale (the pid was reused after a
+    // reboot). Remove it and fall through: never kill the foreign pid, and let the port checks
+    // decide whether an existing daemon can be adopted or a foreign listener blocks startup.
+    if (old !== undefined && o.isAlive(old.pid) && !ownedLive) rmSync(path, { force: true });
+    if (old !== undefined && ownedLive) {
       o.kill(old.pid, "SIGTERM");
       replaced = true;
       while (o.isAlive(old.pid) && o.clock.now() < deadline) await pause(o.clock, 50);

@@ -138,7 +138,13 @@ export async function ensureServeHost(options: ServeHostLifecycleOptions): Promi
       return { pid: health.pid, port, ...(health.build ? { build: health.build } : {}) };
     }
     readServeHostRegistry(stateDir);
-    const stopPid = health?.pid ?? (old && options.isAlive(old.pid) ? old.pid : undefined);
+    const recordedPid = health?.pid === undefined && old && options.isAlive(old.pid) ? old.pid : undefined;
+    const recordedOwned = recordedPid !== undefined && options.ownsProcess(recordedPid, '_serve-host');
+    // A live record pid that is not this state dir's host was reused after a reboot: drop the
+    // stale record rather than stopping a foreign process. A host discovered on the port is
+    // still refused below when this process does not own it.
+    if (recordedPid !== undefined && !recordedOwned) rmSync(path, { force: true });
+    const stopPid = health?.pid ?? (recordedOwned ? recordedPid : undefined);
     if (stopPid !== undefined) {
       if (!options.ownsProcess(stopPid, '_serve-host')) throw new Error(`serve host port ${port} belongs to another process`);
       await options.kill(stopPid);
