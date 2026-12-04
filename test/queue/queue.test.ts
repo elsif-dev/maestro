@@ -79,7 +79,7 @@ test("S4: queueDequeue refuses a batch member while an incident is open and writ
     state: "confirmed_mismatch", drain: "stopped", nextStep: "inspect the incident and reconcile main before deciding what to do next", at: 4,
   }), true);
   await assert.rejects(queueDequeue(f.ctx, { pr, cwd: f.p.root, bin: f.fake.bin }), (error: unknown) =>
-    error instanceof UsageError && error.message === `merge queue: cannot move pr ${pr} from integrating to dequeued`);
+    error instanceof UsageError && error.message === `merge queue: cannot move pr ${pr} from integrating to dequeued: incident`);
   assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "integrating");
   const open = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
   assert.equal(open?.members.some(member => member.entry_id === entry.id), true);

@@ -11,7 +11,7 @@ export type RemovalOutcome = { kind: "bounced"; reason: string } | { kind: "dequ
 export type RemovalResult =
   | { kind: "closed" }
   | { kind: "retest" }
-  | { kind: "pending" }
+  | { kind: "pending"; error: string }
   | { kind: "refused"; reason: "incident" | "uncertain_merge" | "not_member" | "terminal" | "merging" | "missing_expected_tree" };
 
 type RemovalRefusal = Extract<RemovalResult, { kind: "refused" }>["reason"];
@@ -28,9 +28,32 @@ export interface RemovalDeps {
 }
 
 const refused = (reason: RemovalRefusal): RemovalResult => ({ kind: "refused", reason });
-const pending: RemovalResult = { kind: "pending" };
 const closed: RemovalResult = { kind: "closed" };
 const retest: RemovalResult = { kind: "retest" };
+const PENDING_ERROR_CAP = 500;
+
+function stderrText(error: unknown): string {
+  if (!error || typeof error !== "object" || !("stderr" in error)) return "";
+  const stderr = (error as { stderr?: unknown }).stderr;
+  if (typeof stderr === "string") return stderr;
+  if (stderr instanceof Uint8Array) return Buffer.from(stderr).toString("utf8");
+  return "";
+}
+
+/** Collapse a thrown git or store error, keeping stderr when the message does not already. */
+function errorDetail(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const stderr = stderrText(error).trim();
+  return stderr && !message.includes(stderr) ? `${message} ${stderr}` : message;
+}
+
+function pendingError(text: string): RemovalResult {
+  return { kind: "pending", error: text.replace(/\s+/g, " ").trim().slice(0, PENDING_ERROR_CAP) };
+}
+
+function pendingStep(step: string, error: unknown): RemovalResult {
+  return pendingError(`${step}: ${errorDetail(error)}`);
+}
 
 function terminal(state: string | undefined): boolean {
   return state === "merged" || state === "failed" || state === "bounced" || state === "dequeued";
@@ -88,19 +111,19 @@ async function finishRestack(
   const { store, clock } = deps;
   const path = stackPath(batch, deps);
   try { deps.stack.checkoutTree(batch.id, path, base); }
-  catch { return pending; }
+  catch (error) { return pendingStep(`checkout base ${base}`, error); }
 
   const current = store.mergeQueue.batches.readOpen({ id: batch.id });
   if (!current) return closed;
   let applied: ReturnType<typeof applySurvivors>;
   try {
     applied = applySurvivors(store, current.id, activeSurvivors(store, current), path, base, deps.stack, clock);
-  } catch { return pending; }
+  } catch (error) { return pendingStep("apply survivors", error); }
 
   const afterApply = store.mergeQueue.batches.readOpen({ id: batch.id });
   if (!afterApply) return closed;
   if (!applied.expectedTrees.length) {
-    return store.mergeQueue.batches.closeAfterRemoval(afterApply.id, clock.now()) ? closed : pending;
+    return store.mergeQueue.batches.closeAfterRemoval(afterApply.id, clock.now()) ? closed : pendingError("could not close batch after removal");
   }
 
   const survivors: { entry_id: number; expected_tree: string; merged_diff_id: string }[] = [];
@@ -108,10 +131,10 @@ async function finishRestack(
   let parent = base;
   for (const tree of applied.expectedTrees) {
     const member = afterApply.members.find(row => row.entry_id === tree.entry_id);
-    if (!member) return pending;
+    if (!member) return pendingError(`member row missing for entry ${tree.entry_id}`);
     let afterId: string;
     try { afterId = deps.diff.patchId(parent, tree.expected_tree); }
-    catch { return pending; }
+    catch (error) { return pendingStep(`patch-id for entry ${tree.entry_id}`, error); }
     const beforeId = member.merged_diff_id?.trim();
     if (!beforeId || beforeId !== afterId) clearReviewEntryIds.push(tree.entry_id);
     survivors.push({ entry_id: tree.entry_id, expected_tree: tree.expected_tree, merged_diff_id: afterId });
@@ -133,8 +156,14 @@ async function finishRestack(
         }
       }
     });
-  } catch { return pending; }
+  } catch (error) { return pendingStep("commit restack", error); }
   return retest;
+}
+
+function isActiveMember(store: Store, batch: MergeQueueBatch, entryId: number): boolean {
+  const entry = store.mergeQueue.get(entryId);
+  if (!entry || terminal(entry.state) || entry.state === "merging") return false;
+  return batch.members.some(row => row.entry_id === entryId);
 }
 
 export function reviewerRejection(store: Store, batch: MergeQueueBatch, entry: QueueEntry): string | undefined {
@@ -180,16 +209,30 @@ export async function removeMemberAndRetest(
   const stop = stopReason(store, current);
   if (stop) return refused(stop);
 
+  let skipBeforeIds = false;
   if (current.removal_entry_id !== undefined && current.removal_entry_id !== null) {
     const pendingId = current.removal_entry_id;
     const pendingBase = derivedBase(store, current);
     if (pendingBase === undefined) return refused("missing_expected_tree");
     const pendingPr = store.mergeQueue.get(pendingId)?.pr ?? 0;
     const finished = await finishRestack(current, pendingBase, pendingPr, deps);
-    if (finished.kind !== "retest") return finished;
-    const resumed = store.mergeQueue.batches.readOpen({ id: batch.id });
-    if (!resumed?.members.some(member => member.entry_id === entryId)) return finished;
-    current = resumed;
+    const dequeuePastPending = finished.kind === "pending"
+      && outcome.kind === "dequeued"
+      && entryId !== pendingId;
+    if (finished.kind === "retest") {
+      const resumed = store.mergeQueue.batches.readOpen({ id: batch.id });
+      if (!resumed?.members.some(member => member.entry_id === entryId)) return finished;
+      current = resumed;
+    } else if (dequeuePastPending) {
+      // The first removal already stored every survivor's merged_diff_id. Expected trees are
+      // stale until this checkout finishes, so do not recompute them against the worktree.
+      const resumed = store.mergeQueue.batches.readOpen({ id: batch.id });
+      if (!resumed || !isActiveMember(store, resumed, entryId)) return finished;
+      current = resumed;
+      skipBeforeIds = true;
+    } else {
+      return finished;
+    }
   }
 
   const entry = store.mergeQueue.get(entryId);
@@ -203,13 +246,15 @@ export async function removeMemberAndRetest(
   if (base === undefined) return refused("missing_expected_tree");
 
   const beforeIds = new Map<number, string>();
-  let parent = base;
-  for (const survivor of activeSurvivors(store, current)) {
-    if (survivor.id === entryId) continue;
-    const tree = current.members.find(row => row.entry_id === survivor.id)?.expected_tree?.trim();
-    if (!tree) return refused("missing_expected_tree");
-    beforeIds.set(survivor.id, deps.diff.patchId(parent, tree));
-    parent = tree;
+  if (!skipBeforeIds) {
+    let parent = base;
+    for (const survivor of activeSurvivors(store, current)) {
+      if (survivor.id === entryId) continue;
+      const tree = current.members.find(row => row.entry_id === survivor.id)?.expected_tree?.trim();
+      if (!tree) return refused("missing_expected_tree");
+      beforeIds.set(survivor.id, deps.diff.patchId(parent, tree));
+      parent = tree;
+    }
   }
 
   const previousQaRunId = current.qa_run_id;

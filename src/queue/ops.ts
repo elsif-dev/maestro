@@ -125,7 +125,15 @@ async function dequeueBatchMember(
     if (result.reason === "not_member" || result.reason === "terminal") {
       throw new QueueError(`merge queue: no open entry for pr ${entry.pr}`, "no_entry");
     }
-    throw new QueueError(`merge queue: cannot move pr ${entry.pr} from ${entry.state} to dequeued`, "illegal_transition");
+    throw new QueueError(`merge queue: cannot move pr ${entry.pr} from ${entry.state} to dequeued: ${result.reason}`, "illegal_transition");
+  }
+  if (result.kind === "pending") {
+    const dequeued = ctx.store.mergeQueue.get(entry.id);
+    if (dequeued?.state === "dequeued") return dequeued;
+    throw new QueueError(
+      `merge queue: cannot dequeue pr ${entry.pr}: batch ${batch.id} has a pending removal that cannot finish: ${result.error}`,
+      "illegal_transition",
+    );
   }
   const updated = ctx.store.mergeQueue.get(entry.id);
   if (!updated) throw new QueueError(`merge queue: no open entry for pr ${entry.pr}`, "no_entry");
