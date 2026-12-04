@@ -65,9 +65,16 @@ function readMain(deps: Deps): string | undefined {
   catch { return undefined; }
 }
 
-function handoffExternalMove(deps: Deps, batchId: number, actual: string): MergeStackResult {
+/** Fetch, then read. A fetch failure is the same missing-main result as a `mainTree` throw. */
+async function readFreshMain(deps: Deps): Promise<string | undefined> {
+  try { await deps.refreshMain?.(); }
+  catch { return undefined; }
+  return readMain(deps);
+}
+
+async function handoffExternalMove(deps: Deps, batchId: number, actual: string): Promise<MergeStackResult> {
   if (!deps.restackSurvivors) return precondition;
-  try { deps.restackSurvivors(batchId, actual); }
+  try { await deps.restackSurvivors(batchId, actual); }
   catch { return precondition; }
   recordRestackReason(batchId, deps, "restacked on external main tree; new QA required");
   return { kind: "handoff", reason: "external_move" };
@@ -76,14 +83,14 @@ function handoffExternalMove(deps: Deps, batchId: number, actual: string): Merge
 // Walk a merged member by the prefix this stack derived, matching the member loop's replay.
 // The stored full-batch tree can differ from that prefix; using it treats a crash before
 // advanceBase as an external move. Without a derivation, only the durable base is comparable.
-function externalMoveIfMainMoved(
+async function externalMoveIfMainMoved(
   deps: Deps,
   batchId: number,
   members: readonly MergeQueueBatchMember[],
   main: string,
   durableBase: string,
   prefixes?: readonly MemberPrefix[],
-): MergeStackResult | undefined {
+): Promise<MergeStackResult | undefined> {
   const derivedOf = new Map(prefixes?.map(prefix => [prefix.entryId, prefix.expectedTree]));
   let base = durableBase;
   for (const member of members) {
@@ -94,7 +101,7 @@ function externalMoveIfMainMoved(
       continue;
     }
     if (terminalState(state)) continue;
-    if (main !== base) return handoffExternalMove(deps, batchId, main);
+    if (main !== base) return await handoffExternalMove(deps, batchId, main);
     return undefined;
   }
   return undefined;
@@ -269,7 +276,7 @@ async function mergeMembers(
     const state = rawEntry?.state;
     const expectedTree = prefix.expectedTree;
     if (state === "merged") {
-      const actual = expectedTree.trim() ? readMain(deps) : undefined;
+      const actual = expectedTree.trim() ? await readFreshMain(deps) : undefined;
       // Main at this prefix means the merge committed and advanceBase did not. Publish the
       // base and do not call prMerge again. Main elsewhere keeps the previous walk so the
       // next live member still takes the external-move handoff; do not stop here.
@@ -287,9 +294,9 @@ async function mergeMembers(
     if (rejected) return rejected;
     const entry = await validMember(current, fresh, expectedTree, deps);
     if (!entry) return precondition;
-    const actual = readMain(deps);
+    const actual = await readFreshMain(deps);
     if (!actual) return precondition;
-    if (actual !== base) return handoffExternalMove(deps, batch.id, actual);
+    if (actual !== base) return await handoffExternalMove(deps, batch.id, actual);
     if (deps.memberChecks && entry.state !== "merging") {
       const poll = deps.checkPoll;
       const startedAt = clock.now();
@@ -334,9 +341,9 @@ async function mergeMembers(
       } finally {
         poll?.onWait?.(undefined);
       }
-      const afterPoll = readMain(deps);
+      const afterPoll = await readFreshMain(deps);
       if (!afterPoll) return precondition;
-      if (afterPoll !== base) return handoffExternalMove(deps, batch.id, afterPoll);
+      if (afterPoll !== base) return await handoffExternalMove(deps, batch.id, afterPoll);
     }
     if (entry.state !== "merging") transition(store, clock.now(), entry.pr, "merging");
     const result = await deps.prMerge(entry);
@@ -353,7 +360,7 @@ async function mergeMembers(
       return removalHandoff(batch, entry.id, { kind: "bounced", reason }, deps, "gate_refused");
     }
     const mergeSha = result.merge_sha!.trim();
-    const after = readMain(deps);
+    const after = await readFreshMain(deps);
     const incidentBase = {
       batchId: batch.id, entryId: entry.id, landedPr: entry.pr, mergeSha,
       expectedTree, drain: "stopped" as const,
@@ -408,7 +415,7 @@ export async function mergeBatch(batch: MergeQueueBatch, deps: Deps): Promise<Ba
     if (rejected) return rejected;
     if (!await validMember(current, member, member.expected_tree ?? "", deps)) return precondition;
   }
-  if (typeof deps.mainTree !== "function" || !readMain(deps)) return precondition;
+  if (typeof deps.mainTree !== "function" || !(await readFreshMain(deps))) return precondition;
   const prefixes = current.members.map(member => ({ entryId: member.entry_id, expectedTree: member.expected_tree ?? "" }));
   const result = await mergeMembers(batch, prefixes, deps, "batch", current.qa_run_id);
   if (result.kind === "merged") return precondition;
@@ -437,10 +444,10 @@ export async function mergeStack(
     members.push(member);
   }
   if (typeof deps.mainTree !== "function") return precondition;
-  const main = readMain(deps);
+  const main = await readFreshMain(deps);
   if (!main) return precondition;
   const prefixes = derivePrefixes(current, members, path, base, testedTree, deps);
-  const moved = externalMoveIfMainMoved(deps, batch.id, members, main, current.base_tree, prefixes);
+  const moved = await externalMoveIfMainMoved(deps, batch.id, members, main, current.base_tree, prefixes);
   if (moved) return moved;
   if (!prefixes) return precondition;
   if (!await syncHeads(current, prefixes, path, deps)) return precondition;
