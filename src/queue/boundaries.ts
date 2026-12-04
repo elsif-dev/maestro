@@ -88,6 +88,8 @@ export type MergeStackResult =
 export interface MergeBoundary {
   prMerge(member: QueueEntry): Promise<MergeResult>;
   mainTree(): string;
+  /** Refresh `origin/<mainRef>` before a local `mainTree` read. Absent in no-network tests. */
+  fetchMain?(): Promise<void>;
 }
 
 export type CreateMergeBoundary = (deps: {
@@ -107,7 +109,12 @@ export interface BatchMergeDeps {
   lockIdentity: { run_id: string; generation: number };
   headManifest: HeadManifest;
   // Injection seam for Task 5's restackSurvivors in no-network batch tests.
-  restackSurvivors?: (batchId: number, newBaseTree: string) => { expectedTrees: { entry_id: number; expected_tree: string }[] };
+  // The daemon path returns a promise: it fetches origin before the sync restack compare.
+  restackSurvivors?: (
+    batchId: number,
+    newBaseTree: string,
+  ) => { expectedTrees: { entry_id: number; expected_tree: string }[] }
+    | Promise<{ expectedTrees: { entry_id: number; expected_tree: string }[] }>;
   memberChecks?: (entry: QueueEntry) => Promise<readonly Check[]>;
   checkPoll?: {
     boundMs?: number;

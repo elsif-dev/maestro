@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFileSync, mkdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ensureMcpDaemon, type EnsureMcpDaemonOptions, type Health } from "../../src/mcp/daemon-lifecycle.ts";
@@ -632,6 +632,30 @@ test("#418 a live same-build daemon whose health probe times out is reused, neve
     signal.addEventListener("abort", () => resolve(null), { once: true });
   });
   const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(second, { ...first, started: false, replaced: false });
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+  assert.equal(readFileSync(recordPath(f.stateDir), "utf8"), before);
+});
+
+test("#418 busy reuse does not hand out a pid while another ensure holds the lock", { timeout: 10_000 }, async () => {
+  const f = await lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  const before = readFileSync(recordPath(f.stateDir), "utf8");
+  f.options.fetchHealth = (_url, signal) => new Promise(resolve => {
+    signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const other = 9103;
+  f.alive.add(other);
+  const lock = `${recordPath(f.stateDir)}.lock`;
+  writeFileSync(lock, String(other));
+  const pending = ensureMcpDaemon(f.options);
+  await assert.rejects(bounded(pending), /did not settle/);
+  assert.deepEqual(f.signals, []);
+  assert.equal(f.spawned.length, 1);
+  f.alive.delete(other);
+  rmSync(lock, { force: true });
+  const second = await pending;
   assert.deepEqual(second, { ...first, started: false, replaced: false });
   assert.deepEqual(f.signals, []);
   assert.equal(f.spawned.length, 1);

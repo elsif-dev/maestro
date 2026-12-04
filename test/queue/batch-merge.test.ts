@@ -154,9 +154,37 @@ test("S2: MergeBoundary fetches origin main after the local main tree becomes st
   const factory: CreateMergeBoundary = createMergeBoundary;
   const gitBin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   const boundary = factory({ repo, mainRef: "main", env: { PATH: dirname(gitBin) }, prMerge: async () => { throw new Error("unused in tree test"); } });
+  assert.equal(boundary.mainTree(), staleLocalTree, "mainTree reads the local tracking ref and does not fetch");
+  assert.equal(git(repo, "rev-parse", "origin/main^{tree}"), staleLocalTree, "tracking ref stays stale until fetchMain");
+  assert.equal(typeof boundary.fetchMain, "function");
+  await boundary.fetchMain!();
   assert.equal(boundary.mainTree(), advancedRemoteTree);
   assert.equal(git(repo, "rev-parse", "origin/main^{tree}"), advancedRemoteTree);
   assert.equal(git(repo, "rev-parse", "main^{tree}"), staleLocalTree);
+});
+
+test("fetchMain runs before each main read and a rejection is the same precondition as a mainTree throw", async t => {
+  const seen = fixture(t, 1);
+  scriptSuccess(seen);
+  const events: string[] = [];
+  const readMainTree = seen.deps.mainTree;
+  seen.deps.fetchMain = async () => { events.push("fetch"); };
+  seen.deps.mainTree = () => { events.push("read"); return readMainTree(); };
+  assert.deepEqual(await run(seen), { kind: "closed" });
+  assert.ok(events.length > 0 && events.length % 2 === 0, events.join(","));
+  for (let i = 0; i < events.length; i += 2) assert.deepEqual(events.slice(i, i + 2), ["fetch", "read"]);
+
+  const rejected = fixture(t, 1);
+  scriptSuccess(rejected);
+  rejected.deps.fetchMain = async () => { throw new Error("origin unavailable"); };
+  assert.deepEqual(await run(rejected), { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(rejected.f.merges, []);
+
+  const thrown = fixture(t, 1);
+  scriptSuccess(thrown);
+  thrown.deps.mainTree = () => { throw new Error("main tree unavailable"); };
+  assert.deepEqual(await run(thrown), { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(thrown.f.merges, []);
 });
 
 test("S3: external main move hands off to survivor-only restack without bouncing", async t => {
@@ -289,7 +317,7 @@ test("S13: an external move keeps review_run_id when the own diff is unchanged",
   assert.equal(secondOldApply.class, "clean");
 
   const { restackSurvivors } = await import("../../src/queue/batch-restack.ts");
-  restackSurvivors(f.store, batch.id, fetchedBaseTree, stack, { run_id: "run", generation: 1 }, repo, { now: () => 10 },
+  await restackSurvivors(f.store, batch.id, fetchedBaseTree, stack, { run_id: "run", generation: 1 }, repo, { now: () => 10 },
     { repo, mainRef: "main", env });
 
   const diff = (gitMergedDiff as (repo: string, env: Record<string, string>) => { patchId(parentTree: string, resultTree: string): string })(repo, env);

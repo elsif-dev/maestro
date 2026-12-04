@@ -31,11 +31,6 @@ export function git(checkout: string, env: Record<string, string>, ...args: stri
   }
 }
 
-/** Fetches `mainRef` from `origin` so a later `origin/<mainRef>` read sees its current tip. */
-export function fetchOrigin(checkout: string, env: Record<string, string>, mainRef: string): void {
-  git(checkout, env, "fetch", "origin", mainRef);
-}
-
 /** Like `git`, but keeps the caller's event loop free for network operations such as fetch and push. */
 export function gitAsync(checkout: string, env: Record<string, string>, ...args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -55,6 +50,7 @@ export function gitAsync(checkout: string, env: Record<string, string>, ...args:
   });
 }
 
+/** Fetches `mainRef` from `origin` so a later `origin/<mainRef>` read sees its current tip. */
 export function fetchOriginAsync(checkout: string, env: Record<string, string>, mainRef: string): Promise<void> {
   return gitAsync(checkout, env, "fetch", "origin", mainRef).then(() => undefined);
 }

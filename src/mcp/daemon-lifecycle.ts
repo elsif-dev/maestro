@@ -70,6 +70,15 @@ async function defaultFetchHealth(url: string, signal: AbortSignal): Promise<Hea
   } catch { return null; }
 }
 
+/** Busy reuse is safe only when this process holds the lock, or nobody does. */
+function busyLockAllowsReuse(lockPath: string): boolean {
+  try {
+    return Number(readFileSync(lockPath, "utf8")) === process.pid;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 function readRecord(path: string): DaemonRecord | undefined {
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"));
@@ -107,8 +116,9 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
     if (o.restart || !record || record.port !== o.port || record.build !== o.build || !o.isAlive(record.pid)) return undefined;
     const probe = await check(record, REUSE_PROBE_MS);
     // A silent daemon is trusted only while its pid still runs this state dir's daemon, so a
-    // recycled pid behind a hung foreign listener is not mistaken for it.
-    if (probe === "ok" || (probe === "busy" && owns(record)))
+    // recycled pid behind a hung foreign listener is not mistaken for it. A busy probe also
+    // waits when another ensure holds the lock: that holder may be SIGTERMing this pid.
+    if (probe === "ok" || (probe === "busy" && owns(record) && busyLockAllowsReuse(lock)))
       return { url: `${baseUrl(record.port)}/mcp`, port: record.port, pid: record.pid, started: false, replaced: false };
     return undefined;
   };
