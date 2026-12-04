@@ -1891,3 +1891,231 @@ test("#401: a live drain is not stopped for a takeover while a member reviewer i
   assert.deepEqual(order.map(c => c.kind), ["stop", "resolve"], "the takeover runs only after the reviewer concluded");
   assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined, "no precondition stall");
 });
+
+test("#426: a removal that stays pending stalls after 3 attempts instead of relaunching", async t => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const root = ctx.cfg.mainCheckout;
+  mkdirSync(join(root, ".maestro", "worktrees"), { recursive: true });
+  const removed = p.store.mergeQueue.insert({ pr: 1653, branch: "removed", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const survivor = p.store.mergeQueue.insert({ pr: 1654, branch: "survivor", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [removed.id, survivor.id], at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+    { entry_id: removed.id, expected_tree: "tr" }, { entry_id: survivor.id, expected_tree: "ts" },
+  ], 4), true);
+  assert.equal(p.store.mergeQueue.cas(removed.id, { state: "integrating" }, { state: "dequeued", updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.removeMember(batch.id, removed.id, 5), true);
+  assert.equal(p.store.mergeQueue.batches.invalidateRemovedStack(batch.id, removed.id, 5), true);
+  p.store.mergeQueue.setLock({ driver_id: "fix-426", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const lines: string[] = [];
+  const sleeps: number[] = [];
+  let launched = 0;
+  await runQueueDriver(ctx, { driverId: "fix-426" }, {
+    dispatch: async () => { throw new Error("pending removal must stall before a role dispatch"); },
+    wait: async () => ({ reports: [], pending: [] } as never),
+    stop: async () => ({ stopped: [], unknown: [], already_ended: [], alive: [] }),
+    resolve: async () => ({ kind: "done" }) as never,
+    out: (line: string) => { lines.push(line); },
+    sleep: async (ms: number) => { sleeps.push(ms); },
+  } as never);
+  const attempts = lines.filter(line => line.includes("[REMOVAL]") && line.includes("finish pending (pending)"));
+  assert.equal(attempts.length, 3);
+  for (const line of attempts) assert.match(line, /not prepared/);
+  assert.deepEqual(sleeps, [2000, 2000]);
+  const reason = p.store.mergeQueue.lock()?.stalled_reason ?? "";
+  assert.match(reason, /removal of PR #1653 cannot finish after 3 attempts/);
+  assert.match(reason, /not prepared/);
+  assert.match(reason, /fix the cause or dequeue the blocking PR/);
+  const ensured = await ensureQueueDriver(ctx, {
+    spawnDriver: async () => { launched++; throw new Error("must not launch"); },
+  });
+  assert.equal(launched, 0);
+  assert.equal(ensured.status, "stalled");
+  if (ensured.status === "stalled") assert.match(ensured.next_step, /merge_queue_resume/);
+});
+
+test("#426: a removal that fails once and then succeeds does not stall", async t => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const root = ctx.cfg.mainCheckout;
+  let stackPath: string | undefined;
+  t.after(() => {
+    try { if (stackPath && existsSync(stackPath)) gitAt(root, "worktree", "remove", "--force", stackPath); } catch { /* temp-dir cleanup owns a leftover worktree */ }
+    p.store.close();
+  });
+  const { baseTree, sources } = prepareRemovalRepo(root, ["survivor"]);
+  const removed = p.store.mergeQueue.insert({ pr: 1701, branch: "removed", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const survivor = p.store.mergeQueue.insert({ pr: 1702, branch: "f7-survivor", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: baseTree, entry_ids: [removed.id, survivor.id], at: 3 });
+  stackPath = canonicalPath(batch.id, root);
+  mkdirSync(dirname(stackPath), { recursive: true });
+  assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: baseTree, updated_at: 4 }), true);
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+    { entry_id: removed.id, expected_tree: "tr" }, { entry_id: survivor.id, expected_tree: "ts" },
+  ], 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordSourceSha(batch.id, survivor.id, sources[0]!, 4), true);
+  assert.equal(p.store.mergeQueue.cas(removed.id, { state: "integrating" }, { state: "dequeued", updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.removeMember(batch.id, removed.id, 5), true);
+  assert.equal(p.store.mergeQueue.batches.invalidateRemovedStack(batch.id, removed.id, 5), true);
+  p.store.mergeQueue.setLock({ driver_id: "fix-426-once", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const lines: string[] = [];
+  const sleeps: number[] = [];
+  let created = false;
+  await runQueueDriver(ctx, { driverId: "fix-426-once" }, {
+    dispatch: async () => {
+      const lock = p.store.mergeQueue.lock();
+      if (lock) p.store.mergeQueue.setLock({ ...lock, driver_id: "done" });
+      return { run_id: "after-removal" };
+    },
+    wait: async () => ({ reports: [], pending: [] } as never),
+    stop: async () => ({ stopped: [], unknown: [], already_ended: [], alive: [] }),
+    resolve: async () => ({ kind: "done" }) as never,
+    out: (line: string) => { lines.push(line); },
+    sleep: async (ms: number) => {
+      sleeps.push(ms);
+      if (!created && stackPath) {
+        created = true;
+        gitAt(root, "worktree", "add", "--detach", stackPath, "HEAD");
+      }
+    },
+  } as never);
+  assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined);
+  const pendingLines = lines.filter(line => line.includes("finish pending (pending)"));
+  assert.equal(pendingLines.length, 1);
+  assert.match(pendingLines[0] ?? "", /not prepared/);
+  assert.ok(lines.some(line => line.includes("finish pending (retest)")));
+  assert.deepEqual(sleeps, [2000]);
+});
+
+function clearMemberExpectedTree(root: string, batchId: number, entryId: number): void {
+  const db = new DatabaseSync(join(root, ".maestro", "maestro.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const changed = db.prepare("UPDATE merge_queue_batch_members SET expected_tree = NULL WHERE batch_id = ? AND entry_id = ?").run(batchId, entryId);
+    assert.equal(Number(changed.changes), 1);
+  } finally { db.close(); }
+}
+
+async function assertDriverStalled(ctx: ReturnType<Project["ctx"]>, reason: string, pr: number): Promise<void> {
+  assert.match(reason, new RegExp(`removal of PR #${pr} cannot finish`));
+  assert.match(reason, /missing_expected_tree/);
+  assert.match(reason, /fix the cause or dequeue the blocking PR/);
+  let launched = 0;
+  const ensured = await ensureQueueDriver(ctx, {
+    spawnDriver: async () => { launched++; throw new Error("must not launch"); },
+  });
+  assert.equal(launched, 0);
+  assert.equal(ensured.status, "stalled");
+  if (ensured.status === "stalled") assert.match(ensured.next_step, /merge_queue_resume/);
+}
+
+test("#426: a reviewer rejection with no survivor expected tree stalls the drain", async t => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const root = ctx.cfg.mainCheckout;
+  const rejected = p.store.mergeQueue.insert({ pr: 4268, branch: "rejected", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const survivor = p.store.mergeQueue.insert({ pr: 4269, branch: "survivor", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [rejected.id, survivor.id], at: 3 });
+  const roleRun = "role-426-missing";
+  p.store.insertRun({ id: "rr-426-missing", role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: roleRun },
+    brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: 4, status: "done", concluded_at: 4,
+    report: { result: "verdict: changes\nchanges requested" } });
+  assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, rejected.id, "rr-426-missing", 4), true);
+  p.store.mergeQueue.setLock({ driver_id: "fix-426-missing", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const lines: string[] = [];
+  await runQueueDriver(ctx, { driverId: "fix-426-missing" }, {
+    dispatch: async () => ({ run_id: roleRun }),
+    wait: async () => { throw new Error("the drain must stall before waiting on the role"); },
+    stop: async () => ({ stopped: [], unknown: [], already_ended: [], alive: [] }),
+    resolve: async () => { throw new Error("a missing expected tree must not reach resolve"); },
+    out: (line: string) => { lines.push(line); },
+    sleep: async () => { throw new Error("a missing expected tree stalls without retrying"); },
+  } as never);
+  const refusal = lines.filter(line => line.includes("PR rejection (refused): missing_expected_tree"));
+  assert.equal(refusal.length, 1);
+  assert.equal(p.store.mergeQueue.get(rejected.id)?.state, "integrating");
+  assert.equal(p.store.mergeQueue.get(survivor.id)?.state, "integrating");
+  await assertDriverStalled(ctx, p.store.mergeQueue.lock()?.stalled_reason ?? "", 4268);
+});
+
+test("#426: a reviewer rejection during qa wait with no survivor expected tree stalls", async t => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const root = ctx.cfg.mainCheckout;
+  const rejected = p.store.mergeQueue.insert({ pr: 4270, branch: "rejected", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const survivor = p.store.mergeQueue.insert({ pr: 4271, branch: "survivor", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [rejected.id, survivor.id], at: 3 });
+  const trees = [{ entry_id: rejected.id, expected_tree: "tr" }, { entry_id: survivor.id, expected_tree: "ts" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  p.store.insertRun({ id: "qa-426-wait", role: "qa", requested_tier: "free-cloud", label: "qa", tags: {},
+    brief_path: "qa.md", checkout: root, cwd: root, timeout_s: 3600, created_at: 4, status: "running" });
+  assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-426-wait", 4), true);
+  p.store.insertRun({ id: "rr-426-wait", role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: {},
+    brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: 4, status: "done", concluded_at: 4,
+    report: { result: "verdict: changes\nchanges requested" } });
+  assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, rejected.id, "rr-426-wait", 4), true);
+  clearMemberExpectedTree(root, batch.id, survivor.id);
+  assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.find(member => member.entry_id === survivor.id)?.expected_tree, undefined);
+  p.store.mergeQueue.setLock({ driver_id: "fix-426-wait", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const lines: string[] = [];
+  await runQueueDriver(ctx, { driverId: "fix-426-wait" }, {
+    dispatch: async () => { throw new Error("qa-wait rejection must stall before a role dispatch"); },
+    wait: async () => ({ reports: [], pending: ["qa-426-wait"] } as never),
+    stop: async () => ({ stopped: [], unknown: [], already_ended: [], alive: [] }),
+    resolve: async () => { throw new Error("a missing expected tree must not reach resolve"); },
+    out: (line: string) => { lines.push(line); },
+    sleep: async () => { throw new Error("a missing expected tree stalls without retrying"); },
+  } as never);
+  const refusal = lines.filter(line => line.includes("PR rejection during qa wait (refused): missing_expected_tree"));
+  assert.equal(refusal.length, 1);
+  assert.equal(p.store.mergeQueue.get(rejected.id)?.state, "integrating");
+  assert.equal(p.store.mergeQueue.get(survivor.id)?.state, "integrating");
+  await assertDriverStalled(ctx, p.store.mergeQueue.lock()?.stalled_reason ?? "", 4270);
+});
+
+test("#426: a new rejection whose checkout fails is retried and stalled in the same generation", async t => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const root = ctx.cfg.mainCheckout;
+  mkdirSync(join(root, ".maestro", "worktrees"), { recursive: true });
+  const rejected = p.store.mergeQueue.insert({ pr: 4272, branch: "rejected", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const survivor = p.store.mergeQueue.insert({ pr: 4273, branch: "survivor", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [rejected.id, survivor.id], at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+    { entry_id: rejected.id, expected_tree: "tr" }, { entry_id: survivor.id, expected_tree: "ts" },
+  ], 4), true);
+  const roleRun = "role-426-checkout";
+  p.store.insertRun({ id: "rr-426-checkout", role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: roleRun },
+    brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: 4, status: "done", concluded_at: 4,
+    report: { result: "verdict: changes\nchanges requested" } });
+  assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, rejected.id, "rr-426-checkout", 4), true);
+  p.store.mergeQueue.setLock({ driver_id: "fix-426-checkout", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const lines: string[] = [];
+  const sleeps: number[] = [];
+  let dispatches = 0;
+  await runQueueDriver(ctx, { driverId: "fix-426-checkout" }, {
+    dispatch: async () => { dispatches++; return { run_id: roleRun }; },
+    wait: async () => { throw new Error("the rejection must stall inside this generation's drain"); },
+    stop: async () => ({ stopped: [], unknown: [], already_ended: [], alive: [] }),
+    resolve: async () => { throw new Error("a failed checkout must not reach resolve"); },
+    out: (line: string) => { lines.push(line); },
+    sleep: async (ms: number) => { sleeps.push(ms); },
+  } as never);
+  assert.equal(dispatches, 1, "one role dispatch; the retries stay in this generation");
+  const rejection = lines.filter(line => line.includes("PR rejection (pending)"));
+  assert.equal(rejection.length, 1);
+  assert.match(rejection[0] ?? "", /not prepared/);
+  const retries = lines.filter(line => line.includes("finish pending (pending)"));
+  assert.equal(retries.length, 3);
+  for (const line of retries) assert.match(line, /not prepared/);
+  assert.deepEqual(sleeps, [2000, 2000]);
+  assert.equal(p.store.mergeQueue.get(rejected.id)?.state, "bounced");
+  const reason = p.store.mergeQueue.lock()?.stalled_reason ?? "";
+  assert.match(reason, /removal of PR #4272 cannot finish after 3 attempts/);
+  assert.match(reason, /not prepared/);
+  assert.match(reason, /fix the cause or dequeue the blocking PR/);
+});

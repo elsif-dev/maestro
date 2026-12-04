@@ -29,6 +29,14 @@ export async function pushStackHead(repo: string, branch: string, commit: string
   worktreeGit(repo, env, "push", `--force-with-lease=${branch}:${expectedRemoteSha}`, "origin", `${commit}:refs/heads/${branch}`);
 }
 
+/** Queue merges and commits ignore a user's rerere replay and supply their own identity. */
+const queueGitConfig = [
+  "-c", "user.name=Maestro",
+  "-c", "user.email=maestro@local",
+  "-c", "rerere.enabled=false",
+  "-c", "rerere.autoupdate=false",
+] as const;
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], {
     encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"],
@@ -85,7 +93,7 @@ function resolveLockfiles(cwd: string, paths: string[], options: Options): strin
       if (/^(<<<<<<<|=======|>>>>>>>)(?: |$)/m.test(contents)) return undefined;
     }
     git(cwd, "add", "--", ...paths);
-    git(cwd, "-c", "user.name=Maestro", "-c", "user.email=maestro@local", "commit", "--no-edit");
+    git(cwd, ...queueGitConfig, "commit", "--no-edit");
     return requiredTree(cwd);
   } catch {
     return undefined;
@@ -249,10 +257,13 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> &
       if (!saved || realpathSync(stackPath) !== saved.path) throw new Error("unknown stack worktree");
       const branch = entry.sourceSha ?? git(repo, "rev-parse", "--verify", `refs/heads/${entry.branch}^{commit}`);
       try {
-        git(stackPath, "-c", "user.name=Maestro", "-c", "user.email=maestro@local", "merge", "--no-ff", "--no-edit", branch);
+        git(stackPath, ...queueGitConfig, "merge", "--no-ff", "--no-edit", branch);
       } catch (error) {
         const paths = conflictedPaths(stackPath);
-        if (paths.length === 0) throw error;
+        if (paths.length === 0) {
+          try { git(stackPath, "merge", "--abort"); } catch { /* the original merge error is the one to surface */ }
+          throw error;
+        }
         const isLockfileSet = paths.every(path => Object.hasOwn(lockfileCommands, path.split("/").at(-1)!));
         const lockTree = isLockfileSet ? resolveLockfiles(stackPath, paths, options) : undefined;
         if (lockTree) return { class: "trivial", paths, tree: lockTree };
@@ -265,7 +276,7 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> &
           if (resolved.length === paths.length) {
             try {
               git(stackPath, "add", "--", ...paths);
-              git(stackPath, "-c", "user.name=Maestro", "-c", "user.email=maestro@local", "commit", "--no-edit");
+              git(stackPath, ...queueGitConfig, "commit", "--no-edit");
               return { class: "trivial", paths, tree: requiredTree(stackPath) };
             } catch {
               // Fall through to abort an incomplete resolution.

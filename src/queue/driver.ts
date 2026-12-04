@@ -24,7 +24,7 @@ import { resolve as resolveBatch, type ResolvePorts, type ResolveResult } from "
 import { addStackToRunAllowlist, canonicalPath } from "./stack.ts";
 import { dispatchRetest } from "./retest-dispatch.ts";
 import { gitMergedDiff, type MergedDiffPort } from "./merged-diff.ts";
-import { removeMemberAndRetest, reviewerRejection, type RemovalDeps, type RemovalOutcome } from "./member-removal.ts";
+import { removeMemberAndRetest, reviewerRejection, type RemovalDeps, type RemovalOutcome, type RemovalResult } from "./member-removal.ts";
 import { createStackGitBoundary, stackCommitAt, StackNotReadyError } from "./stack-git.ts";
 import { realRedReason } from "./verdict.ts";
 import { LAUNCH_LEASE_MS } from "./session.ts";
@@ -47,6 +47,10 @@ const BISECT_POLL_MS = 250;
 /** Between polls of a run blocked on an ask: its open question makes every wait return at once. */
 const ASKED_POLL_MS = 5000;
 export const DRIVER_STALE_HEARTBEAT_MS = 10 * 60_000;
+/** Pause between in-process retries of a checkout left pending by a removal. */
+export const REMOVAL_RETRY_MS = 2000;
+const REMOVAL_ATTEMPTS = 3;
+const REMOVAL_STALL_ERROR_CAP = 300;
 const STALLED_NEXT_STEP = "fix the cause, then run merge_queue_resume (maestro queue resume)";
 // The same 120 as the role dispatch's `timeoutMin: 120`, reused as the fresh bisect budget.
 const FRESH_BISECT_BUDGET_MS = 120 * 60 * 1000;
@@ -1023,7 +1027,13 @@ async function awaitBatchChildren(
     if (rejection) {
       const removal = buildRemovalDeps(ctx, deps, o.paths, o.driverId, o.generation)(rejection.batch);
       const result = await removeMemberAndRetest(rejection.batch, rejection.entryId, { kind: "bounced", reason: rejection.reason }, removal);
-      o.writeLine(`[REMOVAL] batch ${rejection.batch.id}: PR rejection during qa wait (${result.kind})`);
+      o.writeLine(removalLog(rejection.batch.id, "PR rejection during qa wait", result));
+      if (result.kind === "refused" && result.reason === "missing_expected_tree") {
+        const pr = ctx.store.mergeQueue.get(rejection.entryId)?.pr ?? 0;
+        stallDriver(ctx, o.driverId, o.generation, missingExpectedTreeStall(rejection.batch.id, pr));
+        return "exit";
+      }
+      // A pending checkout exits this generation; the next generation's early drain retries it and stalls.
       return result.kind === "pending" || result.kind === "refused" ? "exit" : "settled";
     }
     if (!ids.length) return polls ? "settled" : "none";
@@ -1183,10 +1193,50 @@ async function applyContinuation(
   }
 }
 
+function removalLog(batchId: number, label: string, result: RemovalResult): string {
+  const base = `[REMOVAL] batch ${batchId}: ${label} (${result.kind})`;
+  if (result.kind === "pending") return `${base}: ${result.error}`;
+  if (result.kind === "refused") return `${base}: ${result.reason}`;
+  return base;
+}
+
+function removalStallError(error: string): string {
+  return error.replace(/\s+/g, " ").trim().slice(0, REMOVAL_STALL_ERROR_CAP);
+}
+
+/** A refusal that never records a removal. Relaunching would hit it again on the next tick. */
+function missingExpectedTreeStall(batchId: number, pr: number): string {
+  return `batch ${batchId}: removal of PR #${pr} cannot finish: missing_expected_tree; fix the cause or dequeue the blocking PR`;
+}
+
+/**
+ * Retry a checkout left pending by transaction 1. A deterministic git failure must stall the
+ * driver here; returning on the first failure relaunches the driver about once a second.
+ */
+async function retryPendingRemoval(
+  current: MergeQueueBatch,
+  pendingId: number,
+  outcome: RemovalOutcome,
+  removalDeps: (batch: MergeQueueBatch) => RemovalDeps,
+  sleep: DriverDeps["sleep"],
+  writeLine: (line: string) => void,
+): Promise<RemovalResult> {
+  let result: RemovalResult = { kind: "pending", error: "removal was not attempted" };
+  for (let attempt = 1; attempt <= REMOVAL_ATTEMPTS; attempt++) {
+    // A fresh boundary each attempt re-adopts a stack that appeared after the previous try.
+    // The next driver launch would do the same; an in-process retry must not be weaker.
+    result = await removeMemberAndRetest(current, pendingId, outcome, removalDeps(current));
+    writeLine(removalLog(current.id, "finish pending", result));
+    if (result.kind !== "pending") return result;
+    if (attempt < REMOVAL_ATTEMPTS) await sleep(REMOVAL_RETRY_MS);
+  }
+  return result;
+}
+
 /**
  * Finish a checkout left pending by transaction 1, then bounce concluded not-approves one at a
- * time. The retest qa is dispatched only after a pass finds none left. A second git failure
- * returns `pending` and leaves `removal_entry_id` for the next run.
+ * time. The retest qa is dispatched only after a pass finds none left. A pending checkout is
+ * retried in-process; still pending after that stalls the driver instead of the next launch.
  */
 async function drainReviewerRemovals(
   ctx: Ctx,
@@ -1282,10 +1332,23 @@ async function drainReviewerRemovals(
       rememberRejections(current);
       if (removalPending(current)) {
         const pendingId = current.removal_entry_id!;
-        const result = await removeMemberAndRetest(current, pendingId, pendingOutcome(ctx, pendingId), removalDeps(current));
-        o.writeLine(`[REMOVAL] batch ${current.id}: finish pending (${result.kind})`);
+        const result = await retryPendingRemoval(
+          current, pendingId, pendingOutcome(ctx, pendingId), removalDeps, deps.sleep, o.writeLine,
+        );
         if (o.includeRejections) await stopRole();
-        if (result.kind === "pending" || result.kind === "refused") return "pending";
+        if (result.kind === "pending") {
+          const pr = ctx.store.mergeQueue.get(pendingId)?.pr ?? 0;
+          stallDriver(ctx, o.driverId, o.generation,
+            `batch ${current.id}: removal of PR #${pr} cannot finish after ${REMOVAL_ATTEMPTS} attempts: ${removalStallError(result.error)}; fix the cause or dequeue the blocking PR`);
+          return "pending";
+        }
+        if (result.kind === "refused") {
+          if (result.reason === "missing_expected_tree") {
+            const pr = ctx.store.mergeQueue.get(pendingId)?.pr ?? 0;
+            stallDriver(ctx, o.driverId, o.generation, missingExpectedTreeStall(current.id, pr));
+          }
+          return "pending";
+        }
         acted = true;
         break;
       }
@@ -1294,9 +1357,17 @@ async function drainReviewerRemovals(
       const rejection = nextKnownRejection();
       if (rejection) {
         const result = await removeMemberAndRetest(rejection.batch, rejection.entryId, { kind: "bounced", reason: rejection.reason }, removalDeps(rejection.batch));
-        o.writeLine(`[REMOVAL] batch ${rejection.batch.id}: PR rejection (${result.kind})`);
+        o.writeLine(removalLog(rejection.batch.id, "PR rejection", result));
         await stopRole();
-        if (result.kind === "pending" || result.kind === "refused") return "pending";
+        if (result.kind === "refused") {
+          if (result.reason === "missing_expected_tree") {
+            const pr = ctx.store.mergeQueue.get(rejection.entryId)?.pr ?? 0;
+            stallDriver(ctx, o.driverId, o.generation, missingExpectedTreeStall(rejection.batch.id, pr));
+          }
+          return "pending";
+        }
+        // Pending already committed transaction 1. The next pass finds removal_entry_id,
+        // retries the checkout, and stalls. Returning here would relaunch instead.
         acted = true;
       }
     }

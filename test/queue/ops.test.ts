@@ -1731,3 +1731,65 @@ test("#408: a built batch whose tagged QA run already exited unconcluded is hand
   const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
   assert.equal(result.batch_id, `batch-${batch.id}`, "the stranded batch is claimed again");
 });
+
+function stalledRemovalLock(f: ReturnType<typeof fixture>): void {
+  f.p.store.mergeQueue.setLock({
+    state: "running", generation: 1, heartbeat_at: f.clock.now(),
+    stalled_reason: "removal cannot finish", stalled_at: f.clock.now(),
+  });
+}
+
+test("#426: queueDequeue of another member succeeds while a pending removal cannot finish", async t => {
+  const f = fixture(t);
+  seedPr(f, 4262);
+  const removed = f.p.store.mergeQueue.insert({ pr: 4261, branch: "removed", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const target = f.p.store.mergeQueue.insert({ pr: 4262, branch: "target", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const keeper = f.p.store.mergeQueue.insert({ pr: 4263, branch: "keeper", worktree: f.p.root, report_to: "owner", enqueued_at: 3, state: "integrating", updated_at: 3 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [removed.id, target.id, keeper.id], at: 4 });
+  assert.equal(f.p.store.mergeQueue.cas(removed.id, { state: "integrating" }, { state: "dequeued", updated_at: 5 }), true);
+  assert.equal(f.p.store.mergeQueue.batches.removeMember(batch.id, removed.id, 5), true);
+  assert.equal(f.p.store.mergeQueue.batches.invalidateRemovedStack(batch.id, removed.id, 5), true);
+  stalledRemovalLock(f);
+  const result = await queueDequeue(f.ctx, { pr: 4262, cwd: f.p.root, bin: f.fake.bin }, { processAlive: async () => false });
+  assert.equal(result.entry.id, target.id);
+  assert.equal(result.entry.state, "dequeued");
+  assert.equal(f.p.store.mergeQueue.get(keeper.id)?.state, "integrating");
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.removal_entry_id, target.id);
+});
+
+test("#426: queueDequeue throws when a pending removal leaves the entry in place", async t => {
+  const f = fixture(t);
+  seedPr(f, 4264);
+  const blocked = f.p.store.mergeQueue.insert({ pr: 4264, branch: "blocked", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const other = f.p.store.mergeQueue.insert({ pr: 4265, branch: "other", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [blocked.id, other.id], at: 3 });
+  mkdirSync(join(f.p.root, ".maestro", "worktrees"), { recursive: true });
+  assert.equal(f.p.store.mergeQueue.batches.invalidateRemovedStack(batch.id, blocked.id, 4), true);
+  stalledRemovalLock(f);
+  await assert.rejects(
+    queueDequeue(f.ctx, { pr: 4264, cwd: f.p.root, bin: f.fake.bin }, { processAlive: async () => false }),
+    (error: unknown) => error instanceof UsageError
+      && error.message === `merge queue: cannot dequeue pr 4264: batch ${batch.id} has a pending removal that cannot finish: checkout base base: stack for batch ${batch.id} is not prepared at this base`,
+  );
+  assert.equal(f.p.store.mergeQueue.get(blocked.id)?.state, "integrating");
+  assert.equal(f.p.store.mergeQueue.get(other.id)?.state, "integrating");
+});
+
+test("#426: a refused batch dequeue names the refusal reason", async t => {
+  const f = fixture(t);
+  seedPr(f, 4266);
+  const held = f.p.store.mergeQueue.insert({ pr: 4266, branch: "held", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const kept = f.p.store.mergeQueue.insert({ pr: 4267, branch: "kept", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [held.id, kept.id], at: 3 });
+  assert.equal(f.p.store.mergeQueue.batches.recordIncident({
+    batchId: batch.id, entryId: held.id, landedPr: 4266, mergeSha: "sha", expectedTree: "tree", actualTree: "other",
+    state: "confirmed_mismatch", drain: "stopped", nextStep: "inspect the incident", at: 4,
+  }), true);
+  stalledRemovalLock(f);
+  await assert.rejects(
+    queueDequeue(f.ctx, { pr: 4266, cwd: f.p.root, bin: f.fake.bin }, { processAlive: async () => false }),
+    (error: unknown) => error instanceof UsageError
+      && error.message === "merge queue: cannot move pr 4266 from integrating to dequeued: incident",
+  );
+  assert.equal(f.p.store.mergeQueue.get(held.id)?.state, "integrating");
+});

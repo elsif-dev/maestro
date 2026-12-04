@@ -18,7 +18,9 @@ test("S8: git stack adapter rejects a relative worktree before creating it", t =
   assert.equal(git(root, "worktree", "list", "--porcelain").includes("merge-queue-stack-1"), false);
 });
 
-function git(root: string, ...args: string[]): string { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim(); }
+function git(root: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
 
 test("S3/S5 local adapter records real clean trees, reports conflicts, resets and removes its stack", t => {
   const root = tempDir("stack-git-");
@@ -453,4 +455,52 @@ test("reprepareStack retargets an existing stack to current main and resetStack 
   assert.equal(git(stack, "rev-parse", "HEAD"), advancedCommit);
   assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), advancedTree);
   assert.throws(() => boundary.resetStack(41, stack, baseTree), /not prepared at this base/);
+});
+
+function hasMergeHead(cwd: string): boolean {
+  try {
+    git(cwd, "rev-parse", "--verify", "MERGE_HEAD");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("#426: a recorded rerere resolution does not replay over the queue's own merge", t => {
+  const { root, stack } = setupBatchRepo("stack-git-rerere-", t);
+  writeFileSync(join(root, "f"), "a\nb\nc\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "f base");
+  git(root, "config", "rerere.enabled", "true");
+  git(root, "config", "rerere.autoupdate", "true");
+  const baseTree = git(root, "rev-parse", "HEAD^{tree}");
+  branchFrom(root, "one", () => writeFileSync(join(root, "f"), "a\nONE\nc\n"));
+  branchFrom(root, "two", () => writeFileSync(join(root, "f"), "a\nTWO\nc\n"));
+  const boundary = createStackGitBoundary({ repo: root, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  const one = { id: 1, branch: "one", worktree: root };
+  const two = { id: 2, branch: "two", worktree: root };
+  boundary.prepareStack(90, stack, baseTree);
+  const firstOne = boundary.apply(one, stack);
+  assert.equal(firstOne.class, "clean");
+  const firstTwo = boundary.apply(two, stack);
+  if (firstTwo.class === "non_trivial") {
+    assert.deepEqual(firstTwo.paths, ["f"]);
+    assert.equal(hasMergeHead(stack), false, "a non-trivial apply aborts before the resolution is seeded");
+    let conflicted = false;
+    try { git(stack, "merge", "--no-ff", "--no-edit", "two"); }
+    catch { conflicted = true; }
+    assert.equal(conflicted, true, "seeding the rr-cache requires a real conflict");
+    writeFileSync(join(stack, "f"), "a\nONE\nTWO\nc\n");
+    git(stack, "add", "f");
+    git(stack, "commit", "--no-edit");
+  } else {
+    assert.equal(firstTwo.class, "trivial");
+  }
+  boundary.resetStack(90, stack, baseTree);
+  const secondOne = boundary.apply(one, stack);
+  assert.equal(secondOne.class, "clean");
+  const secondTwo = boundary.apply(two, stack);
+  assert.equal(secondTwo.class, firstTwo.class);
+  if (firstTwo.class === "trivial" && secondTwo.class === "trivial") assert.equal(secondTwo.tree, firstTwo.tree);
+  if (secondTwo.class === "non_trivial") assert.deepEqual(secondTwo.paths, ["f"]);
+  assert.equal(hasMergeHead(stack), false);
 });

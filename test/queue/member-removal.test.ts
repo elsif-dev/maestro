@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { createFakeDrain, mergedDiffFromScripts, type MergedDiffPhase, type MergedDiffPort } from "../helpers/fake-drain.ts";
 import { canonicalPath } from "../../src/queue/stack.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -413,7 +414,8 @@ test("S10: transaction 1 invalidates QA before checkout and a git throw stays pe
   const survivor = x.entries[1]!;
   x.f.scriptCheckout(new Error("checkout failed"));
   const result = await removeMemberAndRetest(x.batch, rejected.id, { kind: "bounced", reason: "changes requested" }, deps(x));
-  assert.deepEqual(result, { kind: "pending" });
+  assert.equal(result.kind, "pending");
+  assert.match(result.error, /checkout failed/);
   assert.equal(x.f.store.mergeQueue.get(rejected.id)?.state, "bounced");
   const saved = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
   assert.equal(saved.members.some(m => m.entry_id === rejected.id), false, "readOpen hides removed members");
@@ -448,7 +450,8 @@ test("S11: removal checks out the derived k-prefix base without fetching main an
     x.f.scriptCheckout(new Error("no commit at that tree"));
     const rejected = x.entries[1]!;
     const result = await removeMemberAndRetest(x.batch, rejected.id, { kind: "bounced", reason: "changes requested" }, deps(x));
-    assert.deepEqual(result, { kind: "pending" });
+    assert.equal(result.kind, "pending");
+    assert.match(result.error, /no commit at that tree/);
     const saved = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
     assert.equal(saved.qa_class, undefined);
     assert.equal(x.f.merges.length, 0);
@@ -557,7 +560,8 @@ test("S18: resume finishes the pending removal without merging", async t => {
   const survivor = x.entries[1]!;
   x.f.scriptCheckout(new Error("first throw"));
   const first = await removeMemberAndRetest(x.batch, rejected.id, { kind: "bounced", reason: "r" }, deps(x));
-  assert.deepEqual(first, { kind: "pending" });
+  assert.equal(first.kind, "pending");
+  assert.match(first.error, /first throw/);
   x.f.reopen();
   const reopened = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
   assert.equal(reopened.removal_entry_id, rejected.id);
@@ -631,10 +635,97 @@ test("S22: a thrown checkout leaves a pending removal instead of the old class",
   const rejected = x.entries[0]!;
   x.f.scriptCheckout(new Error("checkout threw"));
   const result = await removeMemberAndRetest(x.batch, rejected.id, { kind: "bounced", reason: "r" }, deps(x));
-  assert.deepEqual(result, { kind: "pending" });
+  assert.equal(result.kind, "pending");
+  assert.match(result.error, /checkout threw/);
   const saved = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
   assert.equal(saved.qa_class, undefined);
   assert.equal(saved.removal_entry_id, rejected.id);
+});
+
+function removedAt(x: Fixture, entryId: number): number | null {
+  const db = new DatabaseSync(x.f.dbPath, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT removed_at FROM merge_queue_batch_members WHERE batch_id = ? AND entry_id = ?").get(x.batch.id, entryId) as { removed_at: number | null } | undefined;
+    return row?.removed_at ?? null;
+  } finally { db.close(); }
+}
+
+/** Checkout keeps failing until `release` is called. The fake drain's script is one-shot. */
+function holdingCheckout(x: Fixture, message: string) {
+  let hold = true;
+  const base = deps(x);
+  return {
+    ...base,
+    stack: {
+      ...x.f,
+      checkoutTree(batchId: number, path: string, tree: string) {
+        if (hold) {
+          const error = new Error(message);
+          (error as Error & { stderr?: string }).stderr = "fatal: checkout kept failing\n";
+          throw error;
+        }
+        x.f.checkoutTree(batchId, path, tree);
+      },
+    },
+    release() { hold = false; },
+  };
+}
+
+test("#426: a pending removal whose checkout keeps throwing still dequeues another member", async t => {
+  const x = fixture(t, 3);
+  const [first, second, survivor] = x.entries;
+  const held = holdingCheckout(x, "checkout keeps failing");
+  const started = await removeMemberAndRetest(x.batch, first!.id, { kind: "bounced", reason: "changes requested" }, held);
+  assert.equal(started.kind, "pending");
+  assert.match(started.error, /checkout keeps failing/);
+  assert.match(started.error, /fatal: checkout kept failing/);
+  const result = await removeMemberAndRetest(x.batch, second!.id, { kind: "dequeued" }, held);
+  assert.equal(result.kind, "pending");
+  assert.match(result.error, /checkout keeps failing/);
+  assert.equal(x.f.store.mergeQueue.get(second!.id)?.state, "dequeued");
+  assert.equal(typeof removedAt(x, second!.id), "number");
+  const open = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
+  assert.equal(open.removal_entry_id, second!.id);
+  assert.equal(open.members.some(member => member.entry_id === survivor!.id), true);
+  assert.equal(open.members.some(member => member.entry_id === second!.id), false);
+});
+
+test("#426: dequeuing every remaining survivor while a removal is pending closes the batch", async t => {
+  const x = fixture(t, 3);
+  const [first, second, third] = x.entries;
+  const held = holdingCheckout(x, "checkout keeps failing");
+  const started = await removeMemberAndRetest(x.batch, first!.id, { kind: "bounced", reason: "r" }, held);
+  assert.equal(started.kind, "pending");
+  const middle = await removeMemberAndRetest(x.batch, second!.id, { kind: "dequeued" }, held);
+  assert.equal(middle.kind, "pending");
+  assert.match(middle.error, /checkout keeps failing/);
+  const closed = await removeMemberAndRetest(x.batch, third!.id, { kind: "dequeued" }, held);
+  assert.deepEqual(closed, { kind: "closed" });
+  assert.equal(x.f.store.mergeQueue.get(second!.id)?.state, "dequeued");
+  assert.equal(x.f.store.mergeQueue.get(third!.id)?.state, "dequeued");
+  assert.equal(typeof removedAt(x, second!.id), "number");
+  assert.equal(typeof removedAt(x, third!.id), "number");
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }), undefined);
+});
+
+test("#426: once checkout succeeds, the pending removal restacks only the remaining survivors", async t => {
+  const x = fixture(t, 3);
+  const [first, second, survivor] = x.entries;
+  const held = holdingCheckout(x, "checkout keeps failing");
+  await removeMemberAndRetest(x.batch, first!.id, { kind: "bounced", reason: "changes requested" }, held);
+  const pending = await removeMemberAndRetest(x.batch, second!.id, { kind: "dequeued" }, held);
+  assert.equal(pending.kind, "pending");
+  assert.equal(x.f.store.mergeQueue.get(second!.id)?.state, "dequeued");
+  held.release();
+  scriptSurvivorApplies(x, [survivor!], ["after-remaining"]);
+  const resumed = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
+  const result = await removeMemberAndRetest(resumed, second!.id, { kind: "dequeued" }, held);
+  assert.deepEqual(result, { kind: "retest" });
+  const open = f7Batch(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
+  assert.equal(open.removal_entry_id, undefined);
+  assert.deepEqual(open.members.map(member => member.entry_id), [survivor!.id]);
+  assert.equal(open.members[0]?.expected_tree, "after-remaining");
+  assert.deepEqual(x.f.stackCalls.filter(call => call.op === "apply").map(call => call.entryId), [survivor!.id]);
 });
 
 test("F7 fake merged-diff adapter requires a scripted phase", () => {
