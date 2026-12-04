@@ -3,7 +3,7 @@ import { featureAudit } from "../feature/audit.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { refFor } from "../feature/surface.ts";
 import { trackerFor } from "../tracker/select.ts";
-import { git, headOf } from "../worktree/worktree.ts";
+import { git, gitAsync, headOf } from "../worktree/worktree.ts";
 import { applyAgentGatesSection, validateAgentGatesMarkers } from "./agent-gates.ts";
 import { prClient } from "./github-pr.ts";
 import { resolveRepo } from "./repo.ts";
@@ -40,12 +40,12 @@ export async function prCreate(
   const client = prClient({ repo, env, bin: o.bin });
   const base = o.base ?? (await client.defaultBranch());
 
-  git(worktree, env, "fetch", "origin", base);
+  await gitAsync(worktree, env, "fetch", "origin", base);
   const ahead = Number(git(worktree, env, "rev-list", "--count", `origin/${base}..HEAD`));
   if (ahead === 0) throw new UsageError(`no commits ahead of ${base}`);
 
   try {
-    git(worktree, env, "push", "-u", "origin", branch);
+    await gitAsync(worktree, env, "push", "-u", "origin", branch);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const lines = message.split("\n").map((l) => l.trim()).filter(Boolean);

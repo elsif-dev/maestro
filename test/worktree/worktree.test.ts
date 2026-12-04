@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addWorktree, commitAll, commitMessage, git, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
+import { addWorktree, commitAll, commitMessage, fetchOriginAsync, git, gitAsync, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
 import { commitInit } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { initRepo } from "../helpers/git.ts";
@@ -34,6 +34,43 @@ test("git preserves the cause when a command fails with empty stderr", () => {
   assert.throws(() => git(root, env, "diff", "--quiet"), (error: unknown) =>
     error instanceof WorktreeError && error.status === 1,
   );
+});
+
+test("gitAsync keeps the event loop free while git runs", async () => {
+  const bin = tempDir("maestro-async-git-");
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nsleep 0.3\nprintf 'async-ok\\n'\n");
+  chmodSync(join(bin, "git"), 0o755);
+  let settled = false;
+  const pending = gitAsync("/unused", { PATH: `${bin}:${process.env.PATH ?? ""}` }, "status").then((value) => {
+    settled = true;
+    return value;
+  });
+  let timerFired = false;
+  await new Promise<void>((resolve) => setTimeout(() => { timerFired = true; resolve(); }, 25));
+  assert.equal(timerFired, true, "the timer must run while git is still running");
+  assert.equal(settled, false, "gitAsync must not block the event loop");
+  assert.equal(await pending, "async-ok");
+});
+
+test("gitAsync rejects with WorktreeError carrying stderr and the exit status", async () => {
+  const bin = tempDir("maestro-async-git-fail-");
+  writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'fatal: nope' >&2\nexit 7\n");
+  chmodSync(join(bin, "git"), 0o755);
+  await assert.rejects(gitAsync("/unused", { PATH: `${bin}:${process.env.PATH ?? ""}` }, "status"), (error: unknown) =>
+    error instanceof WorktreeError && error.status === 7 && /fatal: nope/.test(error.message),
+  );
+});
+
+test("fetchOriginAsync fetches the main ref asynchronously", async () => {
+  const { root, env, git: rawGit } = repo();
+  const origin = tempDir("maestro-async-origin-");
+  initRepo(origin);
+  writeFileSync(join(origin, "remote.txt"), "remote");
+  const remoteHead = commitInit(origin);
+  rawGit(origin, "branch", "-m", "main");
+  rawGit(root, "remote", "add", "origin", origin);
+  await fetchOriginAsync(root, env, "main");
+  assert.equal(rawGit(root, "rev-parse", "origin/main"), remoteHead);
 });
 
 test("addWorktree makes maestro/<id> at base", () => {
