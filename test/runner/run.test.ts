@@ -125,6 +125,35 @@ test("nonzero exit code is recorded and returned", async () => {
   assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 7);
 });
 
+/** `s.store`, but the first `times` writes whose set has `field` fail as SQLite does past its busy timeout. */
+function busyFor(s: Setup, field: "pid" | "exit_code", times: number): Store {
+  let left = times;
+  return {
+    ...s.store,
+    casAttempt(run, n, where, set) {
+      if (field in set && left > 0) {
+        left--;
+        throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+      }
+      return s.store.casAttempt(run, n, where, set);
+    },
+  };
+}
+
+test("#424 a busy store when recording the worker's pid does not kill the runner", async () => {
+  const s = setup({ sleep: 300, status: 3 });
+  assert.equal(await runAttempt({ store: busyFor(s, "pid", 2), runId: "r1", n: 1, now: Date.now }), 3);
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.ok(a.pid !== undefined, "the pid is recorded once the store frees up, so wait does not end the run as never started");
+  assert.equal(a.exit_code, 3);
+});
+
+test("#424 a busy store when recording the exit still records it", async () => {
+  const s = setup({ status: 4 });
+  assert.equal(await runAttempt({ store: busyFor(s, "exit_code", 2), runId: "r1", n: 1, now: Date.now }), 4);
+  assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 4);
+});
+
 test("Claude result ends a lingering worker and its background child normally", async () => {
   const line = JSON.stringify({ type: "result", is_error: false, result: "ok" }) + "\n";
   const s = setup({ stdout: line, sleep: "forever" }, { run: { deadline_at: Date.now() + 8_000 } });

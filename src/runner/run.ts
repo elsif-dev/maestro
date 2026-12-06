@@ -10,6 +10,7 @@ import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { muxFor } from "../mux/select.ts";
 import { missingClaudeStubs, queueStubsPath, removeEmptyClaudeStubs } from "../runtimes/claude-stubs.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
+import { isBusy } from "../store/sqlite.ts";
 import type { Store } from "../store/store.ts";
 import { bootId, procStart, readMounts, signalGroup } from "./procs.ts";
 import { leaseDbPath } from "../config/home.ts";
@@ -32,6 +33,26 @@ const STOP_EXIT_CODE = 137;
 const PANE_REF_POLL_MS = 50;
 const PANE_REF_MAX_POLLS = 40;
 const CRASH_REPORT_CAP_MS = 1000;
+/** How long a store write the runner cannot lose (the worker's pid, its exit) keeps retrying while
+ *  SQLite reports the store busy: wait's startup limit. Each try already blocks for the store's busy
+ *  timeout; real time, not the injected clock, bounds the whole (#424). */
+const BUSY_RETRY_MS = 60_000;
+const BUSY_PAUSE_MS = 50;
+const BUSY_PAUSE = new Int32Array(new SharedArrayBuffer(4));
+
+/** Runs `write`, retrying while the store is busy: a lock held past one busy timeout (a slow fsync
+ *  or checkpoint under load) must not crash the runner and orphan its worker (#424). */
+function whileBusy<T>(write: () => T): T {
+  const until = Date.now() + BUSY_RETRY_MS;
+  for (;;) {
+    try {
+      return write();
+    } catch (e) {
+      if (!isBusy(e) || Date.now() >= until) throw e;
+      Atomics.wait(BUSY_PAUSE, 0, 0, BUSY_PAUSE_MS);
+    }
+  }
+}
 
 function activeClaudeAttempts(store: Store, cwd: string, exceptRunId: string): boolean {
   return store.listRuns({ active: true }).some((run) => {
@@ -197,7 +218,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   importAttemptSamples(store, run, attempt);
 
   const writeExit = (code: number): void => {
-    store.casAttempt(runId, n, { exit_code: undefined }, { exit_code: code, ended_at: now() });
+    whileBusy(() => store.casAttempt(runId, n, { exit_code: undefined }, { exit_code: code, ended_at: now() }));
   };
   const finalCode = (fallback: number): number => store.getAttempt(runId, n)?.exit_code ?? fallback;
 
@@ -473,12 +494,18 @@ export async function runAttempt(o: RunOpts): Promise<number> {
 
     if (child.pid !== undefined) {
       start = procStart(child.pid);
-      store.casAttempt(runId, n, { pid: undefined }, {
-        pid: child.pid,
-        pgid: child.pid,
-        ...(start !== null ? { pid_start: Number(start) } : {}),
-        started_at: now(),
-      });
+      try {
+        whileBusy(() => store.casAttempt(runId, n, { pid: undefined }, {
+          pid: child.pid,
+          pgid: child.pid,
+          ...(start !== null ? { pid_start: Number(start) } : {}),
+          started_at: now(),
+        }));
+      } catch {
+        // Unrecorded, the worker would run on with nobody able to stop it: end it, and its exit finishes the attempt.
+        signal("SIGKILL");
+        return;
+      }
       if (stdinData && child.stdin) {
         child.stdin.on("error", () => {});
         child.stdin.end(stdinData);
