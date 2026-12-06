@@ -54,6 +54,11 @@ export function enqueueEntry(
         throw new QueueError(`merge queue: pr ${e.pr} changed state concurrently`, "illegal_transition");
       }
       if (existing.state === "bounced") dropSoloBatchOf(store, now, existing.id);
+    } else if (existing.report_to !== e.report_to) {
+      // An active entry keeps its claim; only the owner's session name is refreshed (#410).
+      if (!store.mergeQueue.cas(existing.id, { state: existing.state }, { report_to: e.report_to })) {
+        throw new QueueError(`merge queue: pr ${e.pr} changed state concurrently`, "illegal_transition");
+      }
     }
     const entry = store.mergeQueue.get(existing.id)!;
     return { entry, created: false, position: position(store, e.pr) };

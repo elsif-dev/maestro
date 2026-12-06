@@ -78,3 +78,9 @@ test("withCoordination preserves quotes and internal newlines", () => {
   const prompt = `single ' double " dollar $HOME backtick \`here\`\nsecond line`;
   assert.ok(withCoordination(prompt).startsWith(`${prompt}\n\n${COORDINATION_SECTION}\n\n## When you finish\n`));
 });
+
+test("#410 coordination re-enqueues after a restart and falls back to the coordinator", () => {
+  const result = coordinationSection("maestro-de");
+  assert.match(result, /session restarts while your PR is in the merge queue.*merge_queue_enqueue.*new ListAgents name.*refresh/i);
+  assert.match(result, /not listed by ListAgents.*name changed.*main checkout.*otherwise tell your user/i);
+});
