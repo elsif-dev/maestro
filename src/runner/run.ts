@@ -42,8 +42,8 @@ const BUSY_PAUSE = new Int32Array(new SharedArrayBuffer(4));
 
 /** Runs `write`, retrying while the store is busy: a lock held past one busy timeout (a slow fsync
  *  or checkpoint under load) must not crash the runner and orphan its worker (#424). */
-function whileBusy<T>(write: () => T): T {
-  const until = Date.now() + BUSY_RETRY_MS;
+function whileBusy<T>(write: () => T, budgetMs = BUSY_RETRY_MS): T {
+  const until = Date.now() + budgetMs;
   for (;;) {
     try {
       return write();
@@ -89,6 +89,8 @@ export type RunOpts = {
   self?: [string, string];
   hostProbe?: HostProbe;
   leaseDeps?: LeaseDeps;
+  /** How long a busy store write keeps retrying; defaults to BUSY_RETRY_MS. For tests. */
+  busyRetryMs?: number;
 };
 
 /** `process.env` with its `string | undefined` values narrowed to defined ones. */
@@ -218,7 +220,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   importAttemptSamples(store, run, attempt);
 
   const writeExit = (code: number): void => {
-    whileBusy(() => store.casAttempt(runId, n, { exit_code: undefined }, { exit_code: code, ended_at: now() }));
+    whileBusy(() => store.casAttempt(runId, n, { exit_code: undefined }, { exit_code: code, ended_at: now() }), o.busyRetryMs);
   };
   const finalCode = (fallback: number): number => store.getAttempt(runId, n)?.exit_code ?? fallback;
 
@@ -500,7 +502,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
           pgid: child.pid,
           ...(start !== null ? { pid_start: Number(start) } : {}),
           started_at: now(),
-        }));
+        }), o.busyRetryMs);
       } catch {
         // Unrecorded, the worker would run on with nobody able to stop it: end it, and its exit finishes the attempt.
         signal("SIGKILL");

@@ -148,6 +148,20 @@ test("#424 a busy store when recording the worker's pid does not kill the runner
   assert.equal(a.exit_code, 3);
 });
 
+test("#424 a pid the store stays too busy to record ends the worker instead of orphaning it", async () => {
+  const s = setup({ sleep: "forever" });
+  const hung = new Promise<"hung">((r) => setTimeout(() => r("hung"), 10_000).unref());
+  const code = await Promise.race([runAttempt({ store: busyFor(s, "pid", Infinity), runId: "r1", n: 1, now: Date.now, busyRetryMs: 200 }), hung]);
+  assert.equal(code, 137, "the runner gives up on the pid and kills its forever worker");
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.equal(a.pid, undefined);
+  assert.equal(a.exit_code, 137, "the killed worker's exit is recorded, so wait concludes the run");
+  if (existsSync(join(s.dir, "fake.child"))) {
+    const grandchild = Number(readFileSync(join(s.dir, "fake.child"), "utf8"));
+    await until(() => !alive(grandchild));
+  }
+});
+
 test("#424 a busy store when recording the exit still records it", async () => {
   const s = setup({ status: 4 });
   assert.equal(await runAttempt({ store: busyFor(s, "exit_code", 2), runId: "r1", n: 1, now: Date.now }), 4);
