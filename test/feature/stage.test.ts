@@ -136,6 +136,9 @@ test('feature advances through every stage and tracks open task commits', () => 
     commit(f.root, 'bad user cell');
     assert.equal(stage().stage, 'verify');
     assert.match(stage().reason, /S1: User must be blank, Works or Broken/);
+    approve(f.root, `${folder}/qa-plan.md`, 'qa-plan', ref.key, '# QA\n**Status:** Approved\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | List | F1 | automated | y | test/list.test.ts |\n\n| S2 | Later | F1 | automated | n | test/later.test.ts |\n');
+    assert.equal(stage().stage, 'verify');
+    assert.match(stage().reason, /qa-plan\.md is invalid: .*line 9: S2 is outside the Scenarios table/);
   } finally { f.cleanup(); }
 });
 

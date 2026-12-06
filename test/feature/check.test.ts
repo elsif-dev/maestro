@@ -104,6 +104,8 @@ test('QA plan reports each invalid scenario value at its row and missing risk se
   finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item | other |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
   finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item |  |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
   finding('qa-plan.md', original.replace(/\| Id \| Scenario[\s\S]+?(?=## Risk areas)/, ''), 'Scenarios must be a table with columns Id | Scenario | Source | Mode | User-facing | Test', 4);
+  finding('qa-plan.md', original.replace('| S3 |', '\n| S3 |'), 'S3 is outside the Scenarios table; a blank or non-table line above it ends the table', 11);
+  finding('qa-plan.md', original.replace('Review layout |', 'Review | layout |'), 'S3: row has 7 cells but the header has 6; escape a | inside a cell as \\|', 10);
   const withoutRisks = original.replace('## Risk areas\n', '');
   finding('qa-plan.md', withoutRisks, 'missing section Risk areas', 1);
 });
