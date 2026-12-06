@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -1141,6 +1141,19 @@ test("exit 2: usage, unknown command, bad flag, routing, config, cmux", async ()
   assert.match(c.stderr, /config\.yml is missing/);
 });
 
+/**
+ * A PATH holding only git, so no model CLI is reachable. Not /usr/bin:/bin: hosts may
+ * install claude, codex or opencode there (#430, #433).
+ */
+function gitOnlyPath(p: Project): string {
+  const dir = join(p.root, "git-only-bin");
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(dir, "git"));
+  }
+  return dir;
+}
+
 test("config check reports reachability and weaker-confinement warnings", async () => {
   const p = makeProject();
   const r = await maestro(p, ["config", "check"]);
@@ -1160,8 +1173,8 @@ test("config check reports reachability and weaker-confinement warnings", async 
   const hw = host.json.warnings.filter((w: any) => w.role === "db-writer");
   assert.ok(hw.length > 0 && hw.every((w: any) => w.runtime === "claude" && /mix test/.test(w.message)), JSON.stringify(host.json.warnings));
 
-  const none = await maestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
-  assert.equal(none.code, 0);
+  const none = await maestro(p, ["config", "check"], { env: { PATH: gitOnlyPath(p) } });
+  assert.equal(none.code, 0, none.stderr);
   assert.equal(none.json.tiers.every((t: any) => t.reachable === false), true);
 
   const { writeFileSync } = await import("node:fs");
@@ -1190,7 +1203,7 @@ roles:
   assert.equal(reachable.code, 0, reachable.stderr);
   assert.equal(reachable.json.tiers.find((x: any) => x.name === "grok-test")?.reachable, true);
   assert.ok(reachable.json.warnings.some((w: any) => w.runtime === "grok" && /tool|rule/i.test(w.message)));
-  const missing = await maestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
+  const missing = await maestro(p, ["config", "check"], { env: { PATH: gitOnlyPath(p) } });
   assert.equal(missing.code, 0, missing.stderr);
   assert.equal(missing.json.tiers.find((x: any) => x.name === "grok-test")?.reachable, false);
 });
