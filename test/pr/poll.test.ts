@@ -238,6 +238,24 @@ test("transient error backs off and retries", async t => {
   assert.equal(report.verdict, "green");
 });
 
+test("gh failing to parse a truncated 5xx body is retried, not an error verdict (#416)", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 8, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head8" }],
+    checks: {
+      head8: [[{ name: "ci", status: "completed", conclusion: "success", details_url: null, html_url: "u", started_at: "t" }]],
+    },
+    failOnce: { path: "repos/o/r/commits/head8/check-runs", stderr: "unexpected end of JSON input", exit: 1 },
+  });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 8, head: "head8", intervalMs: 30000, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run8",
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "green");
+  assert.equal(clock.sleeps[0], 30000);
+});
+
 test("stale poll exits with an error verdict before another poll iteration", async t => {
   const { client } = fixture(t);
   const report = await poll({
