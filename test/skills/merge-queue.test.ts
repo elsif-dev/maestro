@@ -268,3 +268,9 @@ test("F11: the batch section covers F6 resolve, F7 removal retest and F8 resume"
   assert.match(batch, /continuation[^\n]*cursor/i);
   assert.match(batch, /never bounce, fail or merge a member yourself/i);
 });
+
+test("#410 skill resolves report_to at report time and falls back to a live session", () => {
+  assert.match(skill, /resolve the recipient when you report, not at claim time/);
+  assert.match(skill, /reread the entry's `report_to` from `merge_queue_status`/);
+  assert.match(skill, /not listed, send to the live session whose cwd is the entry's worktree, or else the one whose cwd is the main checkout/);
+});
