@@ -302,7 +302,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   const queueState = z.enum(["queued", "integrating", "testing", "reviewing", "merging", "merged", "bounced", "failed", "dequeued"]);
 
   server.registerTool("merge_queue_enqueue", {
-    description: "Enqueue the worktree's PR for integration and merge, starting the singleton queue session if it is not already running.",
+    description: "Enqueue the worktree's PR for integration and merge, starting the singleton queue session if it is not already running. Enqueuing a PR that is already open keeps its place and refreshes `report_to`, for example after the owner's session restarts under a new name.",
     inputSchema: z.object({ report_to: z.string(), cwd: z.string().optional() }),
   }, (a) => guarded(() => queueEnqueue(getCtx(), { cwd: a.cwd ?? cwd, reportTo: a.report_to })));
 
