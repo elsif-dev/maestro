@@ -3,6 +3,7 @@ import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ghApi, ghJson } from "../../src/tracker/gh-api.ts";
+import { GitHubAuthError } from "../../src/tracker/github-errors.ts";
 import { TrackerError, TrackerUnavailable } from "../../src/tracker/tracker.ts";
 import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -85,7 +86,7 @@ test("gh failing to decode a 5xx body is TrackerUnavailable naming the call and 
     assert.ok(error instanceof TrackerUnavailable);
     assert.match((error as Error).message, /unexpected end of JSON input/);
     assert.match((error as Error).message, /repos\/o\/r\/pulls\/5/);
-    assert.match((error as Error).message, /exit 1/);
+    assert.match((error as Error).message, /exit 1, stdout 2 bytes/);
     return true;
   });
 });
@@ -97,6 +98,15 @@ test("output over maxBuffer is reported as such, not as a timeout", async t => {
     assert.ok(!(error instanceof TrackerUnavailable), "an output that is too large will not shrink on retry");
     assert.match((error as Error).message, /exceeded/);
     assert.doesNotMatch((error as Error).message, /timed out/);
+    return true;
+  });
+});
+
+test("an auth failure that also prints a decode error keeps its auth message", async t => {
+  const options = scriptedGh(t, `process.stderr.write('gh: Bad credentials (HTTP 401)\\nunexpected end of JSON input\\n'); process.exitCode = 1;`);
+  await assert.rejects(ghJson(options, ["user"]), error => {
+    assert.ok(error instanceof GitHubAuthError);
+    assert.match((error as Error).message, /Bad credentials/);
     return true;
   });
 });

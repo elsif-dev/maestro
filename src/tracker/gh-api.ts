@@ -35,7 +35,7 @@ export async function ghApi(o: GhOptions, args: string[], input?: unknown): Prom
     const stderr = e.stderr ?? "";
     const kind = classify(exit, stderr);
     let message = e.killed || e.signal ? `gh api timed out` : stderr.trim() || e.message || "gh api failed";
-    if (exit !== TIMEOUT_EXIT && isGhDecodeFailure(stderr)) {
+    if (exit !== TIMEOUT_EXIT && !isAuthFailure(exit, stderr) && isGhDecodeFailure(stderr)) {
       message = `gh api ${describe(args)}: ${stderr.trim()} (exit ${exit}, stdout ${Buffer.byteLength(e.stdout ?? "")} bytes)`;
     }
     if (kind === "unavailable") throw isAuthFailure(exit, stderr) ? new GitHubAuthError(message) : new TrackerUnavailable(message);
