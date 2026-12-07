@@ -197,8 +197,9 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
     for (const problem of parsed.problems) if (problem.kind !== 'value') add(problem.line, problem.message);
     for (const row of table.rows) {
       if (badCells.has(row.line)) continue;
-      const [id, , source, mode, userFacing, namedTest] = row.cells;
+      const [id, scenario, source, mode, userFacing, namedTest] = row.cells;
       if (!/^S\d+$/.test(id ?? '')) add(row.line, `scenario ${id}: Id must be S<n>`);
+      if (!scenario?.trim()) add(row.line, `scenario ${id}: Scenario is required`);
       if (!/^(?:F\d+(?:\s+AC[\w.-]+)?|AC[\w.-]+)$/i.test(source ?? '')) add(row.line, `scenario ${id}: Source must be an acceptance criterion or F<n>`);
       if (mode !== 'automated' && mode !== 'manual') add(row.line, `scenario ${id}: Mode must be automated or manual`);
       if (userFacing !== 'y' && userFacing !== 'n') add(row.line, `scenario ${id}: User-facing must be y or n`);

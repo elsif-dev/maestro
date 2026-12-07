@@ -101,6 +101,7 @@ test('QA plan reports each invalid scenario value at its row and missing risk se
   finding('qa-plan.md', original.replace('automated | y |', 'automated | yes |'), 'scenario S1: User-facing must be y or n', 8);
   finding('qa-plan.md', original.replace('test/item.test.ts: creates item', ''), 'scenario S1: automated scenario names no Test', 8);
   finding('qa-plan.md', original.replace('S1 | Create item', 'X1 | Create item'), 'scenario X1: Id must be S<n>', 8);
+  finding('qa-plan.md', original.replace('S1 | Create item |', 'S1 |  |'), 'scenario S1: Scenario is required', 8);
   finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item | other |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
   finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item |  |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
   finding('qa-plan.md', original.replace(/\| Id \| Scenario[\s\S]+?(?=## Risk areas)/, ''), 'Scenarios must be a table with columns Id | Scenario | Source | Mode | User-facing | Test', 4);
