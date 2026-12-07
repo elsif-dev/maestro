@@ -673,7 +673,7 @@ roles:
     prompt_append: "Also check the project's review rules."
 ```
 
-A docs or write role that needs host services, such as a database or dev server its tests use, can list `grants: {network: true, host_commands: ["mix test *"]}`. Claude runs these command patterns outside its sandbox, so on a docs role they can write outside `docs_paths`; `config check` warns about this. Read roles cannot have `host_commands`.
+A docs or write role that needs host services, such as a database or dev server its tests use, can list `grants: {network: true, host_commands: ["mix test *"]}`. Claude runs these command patterns outside its sandbox, so on a docs role they can write outside `docs_paths`; `config check` warns about this. Read roles cannot have `host_commands`. Claude also installs a PreToolUse guard that denies a host command wrapped in a pipe, redirect, `&&`/`;` chain, `cd`, env prefix or `$(...)`, and tells the worker to run it bare, because only a bare call escapes the sandbox; `host_commands` patterns cannot contain parentheses or newlines.
 
 Use `agents: []` to disable every built-in while keeping custom roles. A built-in patch may set any role field. `prompt` or `prompt_file` replaces its built-in prompt; `prompt_append` or `prompt_append_file` adds text after it, separated by a blank line. Give only one append field. Append files are resolved from `.maestro/`. Weights merge by key from `config.local.yml`, while a local `agents` list replaces the configured list.
 
