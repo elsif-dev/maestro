@@ -360,6 +360,24 @@ test("#400: wait announces a stacked batch head on pending, bounced and failed r
   assert.equal(failed.stacked_head?.source_sha, "source-sha-602");
 });
 
+test("#409: pending wait omits stacked_head from an open batch the entry was removed from", async t => {
+  const f = fixture(t);
+  const first = f.p.store.mergeQueue.insert({ pr: 611, branch: "a", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const second = f.p.store.mergeQueue.insert({ pr: 612, branch: "b", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [first.id, second.id], at: 3 });
+  assert.equal(f.p.store.mergeQueue.batches.recordSourceSha(batch.id, second.id, "source-sha-612", 4), true);
+  assert.equal(f.p.store.mergeQueue.batches.recordHead(batch.id, second.id, "head-sha-612", 4), true);
+
+  assert.equal(f.p.store.mergeQueue.batches.removeMember(batch.id, second.id, 5), true);
+  assert.equal(f.p.store.mergeQueue.cas(second.id, { state: "testing" }, { state: "bounced", reason: "bisect", updated_at: 6 }), true);
+  assert.equal(f.p.store.mergeQueue.cas(second.id, { state: "bounced" }, { state: "queued", reason: null, updated_at: 7 }), true);
+  assert.ok(f.p.store.mergeQueue.batches.readOpen({ id: batch.id }), "batch stays open while the first member bisects");
+
+  const pending = await queueWait(f, 612);
+  assert.equal(pending.pending, true);
+  assert.equal(pending.stacked_head, undefined);
+});
+
 test("#400: wait omits stacked_head when no head differs from the source", async t => {
   const f = fixture(t);
   const only = f.p.store.mergeQueue.insert({ pr: 603, branch: "c", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
