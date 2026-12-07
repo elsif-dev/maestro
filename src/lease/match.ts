@@ -16,9 +16,9 @@ export function configuredCommands(config: Config): ConfiguredCommand[] {
   return commands;
 }
 
-type Segment = { words: string[]; end: "continue" | "background" | "end" };
+export type Segment = { words: string[]; end: "continue" | "background" | "end" };
 
-function tokenize(input: string): Segment[] {
+export function tokenize(input: string): Segment[] {
   const segments: Segment[] = [];
   let words: string[] = [];
   let word = "";
