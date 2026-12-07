@@ -22,6 +22,10 @@ test("classify maps gh failures", () => {
     [1, "gh: Validation Failed (HTTP 422)", "invalid"],
     [1, "gh: Validation Failed: maximum number of sub-issues reached (HTTP 422)", "limit"],
     [1, "something odd", "invalid"],
+    // gh decoding an empty or truncated 5xx body (#416): the HTTP status is lost, so it is a blip.
+    [1, "unexpected end of JSON input", "unavailable"],
+    [1, "unexpected EOF", "unavailable"],
+    [1, "invalid character '<' looking for beginning of value", "unavailable"],
   ];
   for (const [exit, stderr, expected] of cases) assert.equal(classify(exit, stderr), expected, stderr);
 });

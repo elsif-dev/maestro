@@ -203,7 +203,9 @@ const STACKED_HEAD_NOTE =
 function stackedHead(store: Store, entry: QueueEntry, openOnly: boolean): StackedHead | undefined {
   const batchId = store.mergeQueue.batches.forEntry(entry.id);
   if (batchId === undefined) return undefined;
-  if (openOnly && !store.mergeQueue.batches.readOpen({ id: batchId })) return undefined;
+  // Pending: the batch must be open and the entry still an unremoved member (readOpen lists only those).
+  // A bounced-and-requeued entry can leave an open batch behind; its old head is stale (#409).
+  if (openOnly && !store.mergeQueue.batches.readOpen({ id: batchId })?.members.some(member => member.entry_id === entry.id)) return undefined;
   const sha = store.mergeQueue.batches.headOf(batchId, entry.id);
   const source = store.mergeQueue.batches.sourceShaOf(batchId, entry.id);
   return sha && source && sha !== source ? { sha, source_sha: source, note: STACKED_HEAD_NOTE } : undefined;
