@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, posix, resolve } from 'node:path';
 import { docType, parseDoc, section, tableIn, type Doc } from './doc.ts';
-import { readReadiness, readinessProblems, scenarios, type Scenario } from './signoff.ts';
+import { readReadiness, readinessProblems, parseScenarios, type Scenario } from './signoff.ts';
 import { validateIndexRefs } from '../ux/renderables.ts';
 
 export type Finding = { path: string; line: number; message: string };
@@ -49,7 +49,7 @@ export function historicalCheckCtx(relPath: string, read: SnapshotReader, roles:
     const qaPath = snapshotPath(relPath, 'qa-plan.md');
     if (qaPath !== null) {
       const text = readSnapshot(read, qaPath);
-      if (text !== null) ctx.scenarios = scenarios(parseDoc(qaPath, text));
+      if (text !== null) ctx.scenarios = parseScenarios(parseDoc(qaPath, text)).rows;
     }
   }
   return ctx;
@@ -192,15 +192,20 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
       add(table.line, 'Scenarios must be a table with columns Id | Scenario | Source | Mode | User-facing | Test');
       return;
     }
+    const parsed = parseScenarios(d);
+    const badCells = new Set(parsed.problems.filter(problem => problem.kind === 'cells').map(problem => problem.line));
+    for (const problem of parsed.problems) if (problem.kind !== 'value') add(problem.line, problem.message);
     for (const row of table.rows) {
-      const [id, , source, mode, userFacing, namedTest] = row.cells;
+      if (badCells.has(row.line)) continue;
+      const [id, scenario, source, mode, userFacing, namedTest] = row.cells;
       if (!/^S\d+$/.test(id ?? '')) add(row.line, `scenario ${id}: Id must be S<n>`);
+      if (!scenario?.trim()) add(row.line, `scenario ${id}: Scenario is required`);
       if (!/^(?:F\d+(?:\s+AC[\w.-]+)?|AC[\w.-]+)$/i.test(source ?? '')) add(row.line, `scenario ${id}: Source must be an acceptance criterion or F<n>`);
       if (mode !== 'automated' && mode !== 'manual') add(row.line, `scenario ${id}: Mode must be automated or manual`);
       if (userFacing !== 'y' && userFacing !== 'n') add(row.line, `scenario ${id}: User-facing must be y or n`);
       if (mode === 'automated' && !namedTest) add(row.line, `scenario ${id}: automated scenario names no Test`);
     }
-    const visible = scenarios(d).filter(row => row.userFacing);
+    const visible = parsed.rows.filter(row => row.userFacing);
     if (!visible.length) return;
     const readiness = section(d, 'Sign-off readiness', 2);
     if (!readiness) { add(1, 'missing section Sign-off readiness'); return; }
@@ -209,7 +214,7 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
       add(readiness.line, 'Sign-off readiness must be a table with columns Scenario | URL | Steps | Login | Data');
       return;
     }
-    for (const problem of readinessProblems(readReadiness(d), scenarios(d))) add(problem.line === 1 ? visible.find(row => problem.message.startsWith(row.id))?.line ?? 1 : problem.line, problem.message);
+    for (const problem of readinessProblems(readReadiness(d), parsed.rows)) add(problem.line === 1 ? visible.find(row => problem.message.startsWith(row.id))?.line ?? 1 : problem.line, problem.message);
   }
 
   function checkPlan(): void {
@@ -277,7 +282,7 @@ export function checkPath(root: string, relPath: string, roles: string[]): Findi
   if (type === 'plan') {
     const qaPath = resolve(dirname(path), 'qa-plan.md');
     if (!existsSync(qaPath)) return [{ path: relPath, line: 1, message: 'missing qa-plan.md' }];
-    ctx.scenarios = scenarios(parseDoc(resolve(dirname(relPath), 'qa-plan.md'), readFileSync(qaPath, 'utf8')));
+    ctx.scenarios = parseScenarios(parseDoc(resolve(dirname(relPath), 'qa-plan.md'), readFileSync(qaPath, 'utf8'))).rows;
   }
   return checkDoc(d, ctx);
 }

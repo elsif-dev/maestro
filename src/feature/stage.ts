@@ -152,7 +152,10 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
   if (report.openTasks.length) return stop('build', `Plan tasks ${report.openTasks.join(', ')} need commits.`, report.openTasks.map(String));
   const signoff = read(join(folder, 'signoff.md'), 'signoff');
   if (!signoff) return stop('verify', reason('signoff'));
-  if (scenarios(qaPlan!).some(row => row.userFacing)
+  let planned: ReturnType<typeof scenarios>;
+  try { planned = scenarios(qaPlan!); }
+  catch (error) { if (error instanceof UsageError) return stop('verify', `qa-plan.md is invalid: ${error.message}`); throw error; }
+  if (planned.some(row => row.userFacing)
     && readReadinessState(readFileSync(join(folder, 'signoff.md'), 'utf8')).readiness !== 'Verified')
     return stop('verify', 'sign-off readiness is not verified; run setup and have qa record --readiness Verified');
   let rows: ReturnType<typeof readSignoff>;

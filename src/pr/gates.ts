@@ -41,7 +41,9 @@ export function classify(d: Pick<GateDeps, "feature" | "cfg" | "changedPaths">):
   const architecturePath = join(feature.root, folder, "architecture.md");
   const qaPath = join(feature.root, folder, "qa-plan.md");
   const visible = existsSync(architecturePath) && /^yes\b/i.test(parseDoc(architecturePath, readFileSync(architecturePath, "utf8")).fields["user-visible"]?.value ?? "");
-  const scenarioVisible = existsSync(qaPath) && scenarios(parseDoc(qaPath, readFileSync(qaPath, "utf8"))).some(s => s.userFacing);
+  let scenarioVisible = false;
+  // An unreadable QA plan counts as user-facing so the signoff gate runs and reports why (#428).
+  if (existsSync(qaPath)) try { scenarioVisible = scenarios(parseDoc(qaPath, readFileSync(qaPath, "utf8"))).some(s => s.userFacing); } catch { scenarioVisible = true; }
   if (!visible && !scenarioVisible) return "backend";
   const outside = d.changedPaths.some(path => path !== folder && !path.startsWith(`${folder}/`) && !matches(path, d.cfg.docs_paths));
   return outside ? "mixed" : "user-facing";
@@ -246,6 +248,8 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
     if (!path) return fail("detached HEAD: no branch sign-off doc");
     if (!existsSync(path)) return fail(d.feature?.ref.folder ? "signoff.md is missing" : `no sign-off doc: ${relative(o.worktree, path)}`);
     const text = readFileSync(path, "utf8");
+    const qaPlanPath = d.feature?.ref.folder ? join(d.feature.root, d.feature.ref.folder, "qa-plan.md") : null;
+    if (qaPlanPath && existsSync(qaPlanPath)) scenarios(parseDoc(relative(o.worktree, qaPlanPath), readFileSync(qaPlanPath, "utf8")));
     const rows = readSignoff(text);
     if (rows.some(row => row.userFacing) && readReadinessState(text).readiness !== "Verified") return fail("readiness is Unverified");
     if (rows.some(row => row.userFacing)) {

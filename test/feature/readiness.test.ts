@@ -168,3 +168,23 @@ test('detached HEAD asks for a branch or explicit ref instead of a commit-hash s
     await assert.rejects(featureSignoff(p.root, p.ctx().env), /detached HEAD: check out the branch or pass REF/);
   } finally { p.store.close(); }
 });
+
+test('scenarios added to qa-plan.md after sign-off rows exist take verdicts; a row cut off by a blank line is named (#428)', async () => {
+  const p = makeProject();
+  const folder = '.maestro/docs/features/demo/F1-flow';
+  mkdirSync(join(p.root, folder), { recursive: true });
+  mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(p.root, '.maestro/docs/prd/2026-10-21-demo.md'), '# Demo\n**Status:** Approved\n\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F1 | Flow | E1 | users | | #42 |\n\n### F1. Flow\n');
+  const plan = (rows: string) => `# QA\n**Status:** Approved\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Core | AC1 | automated | n | t1 |\n${rows}\n## Risk areas\nNone.\n`;
+  writeFileSync(join(p.root, folder, 'qa-plan.md'), plan(''));
+  commitInit(p.root);
+  await featureSignoff(p.root, p.ctx().env, 'F1', ['S1=Pass']);
+  writeFileSync(join(p.root, folder, 'qa-plan.md'), plan('| S2 | Added | AC1 | automated | n | t2 |\n'));
+  const added = await featureSignoff(p.root, p.ctx().env, 'F1', ['S2=Pass']);
+  assert.deepEqual(added.rows.map(row => [row.id, row.qa]), [['S1', 'Pass'], ['S2', 'Pass']]);
+  writeFileSync(join(p.root, folder, 'qa-plan.md'), plan('| S2 | Added | AC1 | automated | n | t2 |\n\n| S3 | Cut off | AC1 | automated | n | t3 |\n'));
+  await assert.rejects(featureSignoff(p.root, p.ctx().env, 'F1', ['S3=Pass']), /qa-plan\.md line 10: S3 is outside the Scenarios table/);
+  writeFileSync(join(p.root, folder, 'qa-plan.md'), plan('| S2 | Added | AC1 | automated | n | t2 |\n'));
+  await assert.rejects(featureSignoff(p.root, p.ctx().env, 'F1', ['S4=Pass']), /unknown scenario S4: it is not in the Scenarios table of \.maestro\/docs\/features\/demo\/F1-flow\/qa-plan\.md/);
+  assert.match(readFileSync(join(p.root, folder, 'signoff.md'), 'utf8'), /\| S2 \| Added \| automated \| n \| Pass \|/);
+});

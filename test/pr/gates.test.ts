@@ -260,3 +260,14 @@ test("#412: a batch member's approval carries to its restacked head when its own
   assert.equal(refused.ok, false);
   assert.match(refused.detail, /reviewer approved tree/);
 });
+
+test("a qa-plan scenario row cut off from its table fails the signoff gate with its line, not the whole evaluation (#428)", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  write(f.p.root, `${folder}/architecture.md`, "# Architecture\n**User-visible:** no\n");
+  const qaPath = join(f.p.root, folder, "qa-plan.md");
+  writeFileSync(qaPath, readFileSync(qaPath, "utf8").replace("| S3 | Review |", "\n| S4 | Later | F1 | manual | y | |\n| S3 | Review |"));
+  assert.equal(classify(f.d), "user-facing");
+  const r = await f.run();
+  assert.equal(gate(r.gates, "signoff").ok, false);
+  assert.match(gate(r.gates, "signoff").detail, /qa-plan\.md line 12: S4 is outside the Scenarios table/);
+});

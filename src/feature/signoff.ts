@@ -79,24 +79,61 @@ export function signoffHeading(ref: FeatureRef): { title: string; headerLine: st
     headerLine: `**Feature:** ${ref.id} ${ref.title}${ref.issue ? ` (${issueLabel(ref.issue)})` : ''}` };
 }
 
-export function scenarios(qaPlan: Doc): Scenario[] {
+export type ScenarioProblem = { line: number; message: string; kind: "cells" | "outside" | "value" };
+
+/**
+ * Parses the QA plan's Scenarios table. A row that does not validate is a problem naming its
+ * line, never a silent drop: sign-off rows are rebuilt from these, so a dropped row turns a later
+ * verdict into "unknown scenario" (#428). A `| S<n> |` row for an Id the table lacks, cut off from
+ * it by a blank line, is a problem too, since Markdown ends the table there; a later detail table
+ * that repeats the table's Ids is fine.
+ */
+export function parseScenarios(qaPlan: Doc): { rows: Scenario[]; problems: ScenarioProblem[] } {
   const found = section(qaPlan, "Scenarios");
-  if (!found) return [];
+  if (!found) return { rows: [], problems: [] };
   const table = tableIn(qaPlan, found);
-  if (!table) return [];
+  if (!table) return { rows: [], problems: [] };
   const columns = table.header.map((cell) => cell.toLocaleLowerCase());
   const index = (name: string) => columns.indexOf(name);
   const id = index("id"), scenario = index("scenario"), source = index("source"), mode = index("mode");
   const userFacing = index("user-facing"), test = index("test");
-  if ([id, scenario, source, mode, userFacing, test].some((column) => column < 0)) return [];
-  return table.rows.flatMap((row) => {
-    const cells = row.cells;
-    const rowMode = cells[mode]?.toLocaleLowerCase();
-    const visible = cells[userFacing]?.toLocaleLowerCase();
-    if (cells.length !== columns.length || !/^S\d+$/.test(cells[id] ?? "") || !cells[scenario]?.trim() || !cells[source]?.trim()
-      || (rowMode !== "automated" && rowMode !== "manual") || (visible !== "y" && visible !== "n") || (rowMode === "automated" && !cells[test]?.trim())) return [];
-    return [{ id: cells[id]!, scenario: cells[scenario]!, source: cells[source]!, mode: rowMode, userFacing: visible === "y", test: cells[test] ?? "", line: row.line }];
-  });
+  const missing = ["Id", "Scenario", "Source", "Mode", "User-facing", "Test"].filter((name) => index(name.toLocaleLowerCase()) < 0);
+  if (missing.length) return { rows: [], problems: [{ line: table.line, kind: "value", message: `Scenarios table is missing columns: ${missing.join(", ")}` }] };
+  const rows: Scenario[] = [], problems: ScenarioProblem[] = [];
+  for (const { cells, line } of table.rows) {
+    const rowId = cells[id] ?? "", rowMode = cells[mode] ?? "", visible = cells[userFacing] ?? "";
+    const bad = (message: string, kind: ScenarioProblem["kind"] = "value") => { problems.push({ line, message, kind }); };
+    if (cells.length !== columns.length) { bad(`${rowId}: row has ${cells.length} cells but the header has ${columns.length}; escape a | inside a cell as \\|`, "cells"); continue; }
+    if (!/^S\d+$/.test(rowId)) { bad(`Id must be S<n> (got "${rowId}")`); continue; }
+    if (!cells[scenario]?.trim()) { bad(`${rowId}: Scenario is required`); continue; }
+    if (!cells[source]?.trim()) { bad(`${rowId}: Source is required`); continue; }
+    const lowerMode = rowMode.toLocaleLowerCase(), lowerVisible = visible.toLocaleLowerCase();
+    if (lowerMode !== "automated" && lowerMode !== "manual") { bad(`${rowId}: Mode must be automated or manual (got "${rowMode}")`); continue; }
+    if (lowerVisible !== "y" && lowerVisible !== "n") { bad(`${rowId}: User-facing must be y or n (got "${visible}")`); continue; }
+    if (lowerMode === "automated" && !cells[test]?.trim()) { bad(`${rowId}: an automated scenario needs a Test`); continue; }
+    rows.push({ id: rowId, scenario: cells[scenario]!, source: cells[source]!, mode: lowerMode, userFacing: lowerVisible === "y", test: cells[test] ?? "", line });
+  }
+  const tableIds = new Set(table.rows.map(({ cells }) => cells[id] ?? ""));
+  const after = table.rows.at(-1)?.line ?? table.line + 1;
+  let fence = "";
+  for (let line = after + 1; line <= found.end; line += 1) {
+    const text = qaPlan.lines[line - 1] ?? "";
+    const marker = text.match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
+    if (marker && !fence) { fence = marker; continue; }
+    if (fence) { if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = ""; continue; }
+    if (/^\s{0,3}#{1,6}\s+/.test(text)) break;
+    const stray = text.match(/^\s*\|\s*(S\d+)\s*\|/);
+    if (stray && !tableIds.has(stray[1]!)) problems.push({ line, kind: "outside", message: `${stray[1]} is outside the Scenarios table; a blank or non-table line above it ends the table` });
+  }
+  return { rows, problems };
+}
+
+/** The QA plan's scenarios; throws a UsageError naming the first row that does not parse. */
+export function scenarios(qaPlan: Doc): Scenario[] {
+  const { rows, problems } = parseScenarios(qaPlan);
+  const first = problems[0];
+  if (first) throw new UsageError(`${qaPlan.path} line ${first.line}: ${first.message}`);
+  return rows;
 }
 
 /**
@@ -142,8 +179,9 @@ export function rebuildSignoff(sc: Scenario[], prev: SignoffRow[]): SignoffRow[]
   });
 }
 
-export function setVerdict(rows: SignoffRow[], id: string, by: "qa" | "user", v: string, note?: string): SignoffRow[] {
-  if (!rows.some((row) => row.id === id)) throw new UsageError(`unknown scenario ${id}`);
+/** `source` names where the rows came from, so an unknown id says where it is missing. */
+export function setVerdict(rows: SignoffRow[], id: string, by: "qa" | "user", v: string, note?: string, source?: string): SignoffRow[] {
+  if (!rows.some((row) => row.id === id)) throw new UsageError(`unknown scenario ${id}${source ? `: it is not in ${source}` : ""}`);
   const valid = by === "qa" ? ["Pass", "Fail", "Unverified"] : ["Works", "Broken"];
   if (!valid.includes(v)) throw new UsageError(`verdict must be one of ${valid.join(", ")}`);
   return rows.map((row) => row.id === id ? { ...row, [by]: v, ...(note === undefined ? {} : { note }) } : row);

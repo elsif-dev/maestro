@@ -287,7 +287,7 @@ async function signoffContext(cwd: string, env: Record<string, string>, ref?: st
     if (!existsSync(path)) throw new FeatureError("gate", `no sign-off doc: ${relative(info.root, path)}`);
     const text = readFileSync(path, "utf8");
     return { info, path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: signoffKey(info.branch), credentialsKey: signoffKey(info.branch), legacyKey: undefined,
-      title: `# Sign-off: ${info.branch}`, headerLine: `**Feature:** ${info.branch}`, branch: true };
+      title: `# Sign-off: ${info.branch}`, headerLine: `**Feature:** ${info.branch}`, branch: true, source: relative(info.root, path) };
   }
   const qaPath = join(info.root, feature.folder, "qa-plan.md"), path = join(info.root, feature.folder, "signoff.md");
   if (!existsSync(qaPath)) throw new FeatureError("not_found", `missing ${feature.folder}/qa-plan.md`);
@@ -295,7 +295,7 @@ async function signoffContext(cwd: string, env: Record<string, string>, ref?: st
   const text = existsSync(path) ? readFileSync(path, "utf8") : "";
   const heading = signoffHeading(feature);
   return { info, path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: feature.id!, credentialsKey: featureCredentialsKey(feature), legacyKey: feature.id!,
-    title: heading.title, headerLine: heading.headerLine, branch: false };
+    title: heading.title, headerLine: heading.headerLine, branch: false, source: `the Scenarios table of ${relative(info.root, qaPath)}` };
 }
 
 /**
@@ -339,7 +339,7 @@ export async function featureSignoff(cwd: string, env: Record<string, string>, r
   for (const item of sets) {
     const match = item.match(/^(S\d+)=(.+)$/);
     if (!match) throw new UsageError(`bad --set ${item}; use S<n>=<verdict>`);
-    rows = setVerdict(rows, match[1]!, by, match[2]!, note);
+    rows = setVerdict(rows, match[1]!, by, match[2]!, note, context.source);
   }
   const readinessIndex = context.text.indexOf("## Sign-off readiness");
   const readinessSection = context.branch && readinessIndex >= 0 ? context.text.slice(readinessIndex) : "";
