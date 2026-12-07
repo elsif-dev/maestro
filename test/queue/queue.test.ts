@@ -282,6 +282,23 @@ test("enqueue of an active pr is a no-op returning the entry", () => {
   store.close();
 });
 
+test("#410: re-enqueue of an active pr refreshes only report_to", () => {
+  const store = tmpStore();
+  const first = enqueueEntry(store, 100, req(1));
+  claimNext(store, 101);
+  transition(store, 102, 1, "testing");
+
+  const again = enqueueEntry(store, 200, req(1, { worktree: "/w/other", branch: "other", report_to: "controller-6f" }));
+  assert.equal(again.created, false);
+  assert.equal(again.entry.id, first.entry.id);
+  assert.equal(again.entry.state, "testing");
+  assert.equal(again.entry.report_to, "controller-6f");
+  assert.equal(again.entry.worktree, "/w/1");
+  assert.equal(again.entry.branch, "b1");
+  assert.equal(again.entry.updated_at, 102);
+  store.close();
+});
+
 test("transition throws when the entry changed underneath", () => {
   const store = tmpStore();
   enqueueEntry(store, 100, req(1));
