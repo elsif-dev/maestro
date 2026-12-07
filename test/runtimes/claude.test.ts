@@ -210,6 +210,8 @@ test("host_commands run outside the sandbox, pre-approved, and the worker is tol
   assert.match(prompt, /`mix test \*`, `mix ecto\.migrate`/);
   assert.match(prompt, /localhost/);
   assert.match(prompt, /on its own/);
+  assert.match(prompt, /denies a wrapped call/);
+  assert.match(prompt, /already returns its stdout and stderr/);
 });
 
 test("host_commands on a docs role run outside the sandbox alongside the docs-path edits", () => {
@@ -226,6 +228,28 @@ test("empty host_commands adds nothing", () => {
   const s = settingsOf(claude.command({ ...base, grants: { ...base.grants, host_commands: [] } }).argv);
   assert.equal(s.sandbox.excludedCommands, undefined);
   assert.equal(s.permissions, undefined);
+});
+
+test("#415 host_commands add a PreToolUse host guard alongside the lease hook", () => {
+  const leaseHook = ["/usr/bin/node", "/tmp/bin.ts", "_lease-hook"];
+  const hostGuard = ["/usr/bin/node", "/tmp/bin.ts", "_host-guard"];
+  const grants = { network: true, writable: [], hooks: false, host_commands: ["mix test *", "mix ecto.migrate"] };
+  const settings = settingsOf(claude.command({ ...base, grants, leaseHook, hostGuard }).argv);
+  const entries = settings.hooks.PreToolUse as { matcher?: string; hooks: { command: string; timeout?: number }[] }[];
+  assert.equal(entries.length, 2);
+  const lease = entries.find((entry) => entry.hooks[0]!.command.includes("_lease-hook"));
+  const guard = entries.find((entry) => entry.hooks[0]!.command.includes("_host-guard"));
+  assert.ok(lease && guard);
+  assert.equal(guard.matcher, "Bash");
+  assert.equal(guard.hooks[0]!.timeout, 5);
+  assert.equal(guard.hooks[0]!.command,
+    shellQuoteArgv([...hostGuard, "--command", "mix test *", "--command", "mix ecto.migrate"]));
+  assert.equal(lease.hooks[0]!.command, shellQuoteArgv(leaseHook));
+});
+
+test("#415 no host guard entry without host_commands", () => {
+  const s = settingsOf(claude.command({ ...base, hostGuard: ["/usr/bin/node", "/tmp/bin.ts", "_host-guard"] }).argv);
+  assert.equal(s.hooks, undefined);
 });
 
 test("never bypasses permissions", () => {

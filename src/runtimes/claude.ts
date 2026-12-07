@@ -56,9 +56,17 @@ function sandboxSettings(spec: CommandSpec): string {
   ]) : [];
   const permissions = hostCommands.length || queueAllows.length ? { allow: [...hostCommands.map((c) => `Bash(${c})`), ...queueAllows] } : undefined;
   const hooks: Record<string, { matcher?: string; hooks: { type: string; command: string; timeout?: number }[] }[]> = {};
+  const preToolUse: { matcher?: string; hooks: { type: string; command: string; timeout?: number }[] }[] = [];
   if (spec.leaseHook) {
-    hooks.PreToolUse = [{ matcher: "Bash", hooks: [{ type: "command", command: shellQuoteArgv(spec.leaseHook), timeout: 5 }] }];
+    preToolUse.push({ matcher: "Bash", hooks: [{ type: "command", command: shellQuoteArgv(spec.leaseHook), timeout: 5 }] });
   }
+  // A host command only escapes the sandbox when it is the whole Bash call, so deny wrapped calls
+  // (pipes, redirects, chains, `cd`, env prefixes, `$(...)`) and let the worker retry it bare (#415).
+  if (hostCommands.length && spec.hostGuard) {
+    preToolUse.push({ matcher: "Bash", hooks: [{ type: "command",
+      command: shellQuoteArgv([...spec.hostGuard, ...hostCommands.flatMap((c) => ["--command", c])]), timeout: 5 }] });
+  }
+  if (preToolUse.length) hooks.PreToolUse = preToolUse;
   if (spec.agentEvent) {
     hooks.SubagentStart = [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]) }] }];
   }
@@ -73,7 +81,8 @@ const quoted = (cmds: string[]) => cmds.map((c) => `\`${c}\``).join(", ");
 
 function hostCommandsNote(cmds: string[]): string {
   return `These commands run outside the sandbox and can reach host services such as a database on localhost: ${quoted(cmds)}. ` +
-    "Run each one on its own, as a single Bash call with no cd, &&, pipe, redirect or $(...); otherwise it stays sandboxed and cannot reach localhost.";
+    "Run each one on its own, as a single Bash call with no cd, &&, pipe, redirect or $(...): Maestro denies a wrapped call and it would stay sandboxed and cannot reach localhost. " +
+    "The Bash tool already returns its stdout and stderr, so you need no `| tail`, `2>&1` or `> file`; the working directory is already the checkout, so no `cd` is needed.";
 }
 
 function accessFlags(spec: CommandSpec): string[] {

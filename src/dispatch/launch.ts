@@ -358,7 +358,10 @@ export function buildAttempt(
     inboxNudge,
     agentFile: join(dir, `${run.id}.${n}.agent.md`),
     toolGuard: [ctx.self[0]!, binFile, "_tool-guard"],
-    ...(place.tier.runtime === "claude" ? { leaseHook: [ctx.self[0]!, binFile, "_lease-hook"] } : {}),
+    ...(place.tier.runtime === "claude" ? {
+      leaseHook: [ctx.self[0]!, binFile, "_lease-hook"],
+      hostGuard: [ctx.self[0]!, binFile, "_host-guard"],
+    } : {}),
     ...(run.role === "qa" ? { qaResult: true } : {}),
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
     ...(queueSnapshot ? { queueWorktrees: queueSnapshot.worktrees,

@@ -8,6 +8,9 @@ const args = process.argv.slice(2);
 if (args[0] === "_tool-guard") {
   const { runToolGuard } = await import("../runtimes/tool-guard.ts");
   process.exitCode = await runToolGuard(args.slice(1), process.stdin.isTTY ? (async function* () {})() : process.stdin, process.stdout);
+} else if (args[0] === "_host-guard") {
+  const { runHostGuard } = await import("../runtimes/host-guard.ts");
+  process.exitCode = await runHostGuard(args.slice(1), process.stdin.isTTY ? (async function* () {})() : process.stdin, process.stdout);
 } else if (args[0] === "_inbox-pending") {
   const { runInboxPending } = await import("../inbox/nudge-cli.ts");
   // Hooks pipe their JSON in; a terminal would wait forever, so it reads as empty.

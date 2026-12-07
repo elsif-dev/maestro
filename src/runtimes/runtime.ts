@@ -44,6 +44,8 @@ export type CommandSpec = {
   inboxNudge?: string[];
   /** Fixed argv prefix for this attempt's Claude Bash lease hook. */
   leaseHook?: string[];
+  /** Fixed argv prefix for the Claude host_commands PreToolUse guard. */
+  hostGuard?: string[];
   /** Absolute path for this attempt's runtime agent definition. */
   agentFile?: string;
   /** Fixed argv prefix for the docs PreToolUse guard. */
