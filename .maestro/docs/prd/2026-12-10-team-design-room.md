@@ -28,16 +28,16 @@ These targets are pilot acceptance criteria, not claims about current behavior. 
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Team server and machine access | Connection | Operator; human members | — |  |
-| F2 | Member connection and identity | Connection | Human members; agents | F1 |  |
-| F3 | Shared decision ledger | Decisions | Human members; agents | F2 |  |
-| F4 | Claude decision context | Decisions | Agents; human members | F3 |  |
-| F5 | Codex and OpenCode decision context | Decisions | Agents; human members | F3 |  |
-| F6 | Versioned design-room documents | Design room | Human members; agents | F2 |  |
-| F7 | Changeset review and acceptance | Design room | Human members; agents | F6 |  |
-| F8 | Offline read cache | Resilience | Human members; agents | F3, F6 |  |
-| F9 | Queued offline writes | Resilience | Human members; agents | F3, F7, F8 |  |
-| F10 | Read-only repository mirror | Resilience | Human members | F6, F7 |  |
+| F1 | Team server and machine access | Connection | Operator; human members | — | #446 |
+| F2 | Member connection and identity | Connection | Human members; agents | F1 | #447 |
+| F3 | Shared decision ledger | Decisions | Human members; agents | F2 | #448 |
+| F4 | Claude decision context | Decisions | Agents; human members | F3 | #449 |
+| F5 | Codex and OpenCode decision context | Decisions | Agents; human members | F3 | #451 |
+| F6 | Versioned design-room documents | Design room | Human members; agents | F2 | #452 |
+| F7 | Changeset review and acceptance | Design room | Human members; agents | F6 | #453 |
+| F8 | Offline read cache | Resilience | Human members; agents | F3, F6 | #454 |
+| F9 | Queued offline writes | Resilience | Human members; agents | F3, F7, F8 | #455 |
+| F10 | Read-only repository mirror | Resilience | Human members | F6, F7 | #456 |
 
 ### F1. Team server and machine access
 
@@ -139,11 +139,11 @@ As a member, I want accepted team documents mirrored into my repository for hist
 
 ## Supporting tasks
 
-- **Team-mode skill and human CLI surface (dev-owned):** Provide `key`, `connect`, `decide`, `accept`, and `reject` actions, with the human confirmation and actor-kind behavior described in F2. This work unblocks F2, F3, and F7; agent MCP tools retain their narrower permissions.
-- **Deployment guide (before pilot):** Extend `docs/setup.md` with team-server setup behind operator-provided HTTPS via reverse proxy or Tailscale, public-key enrollment and revocation, foreground-command supervision, and backup and restore instructions.
-- **Human-identity threat-model decision (with F2; decision before pilot):** Record whether a separate human-held secret or OS-mediated confirmation is required for `human` actor kind. F2 may ship with its documented limitation before that decision; the pilot may not rely on human-only acceptance until the decision is recorded.
-- **Fake in-memory team-server test harness (before F1 implementation):** Provide injectable transport and clock behavior so server and client tests exercise signatures, replay rejection, failures, and sync without starting a real network server, model CLI, or cmux session.
-- **Backup and restore drill runbook and rehearsal (part of F1 acceptance):** Document the consistent `node:sqlite` backup and restore procedure, then rehearse it and verify restored event and document-version ids before the pilot.
+- **Team-mode skill and human CLI surface (dev-owned)** (#457): Provide `key`, `connect`, `decide`, `accept`, and `reject` actions, with the human confirmation and actor-kind behavior described in F2. This work unblocks F2, F3, and F7; agent MCP tools retain their narrower permissions.
+- **Deployment guide (before pilot)** (#458): Extend `docs/setup.md` with team-server setup behind operator-provided HTTPS via reverse proxy or Tailscale, public-key enrollment and revocation, foreground-command supervision, and backup and restore instructions.
+- **Human-identity threat-model decision (with F2; decision before pilot)** (#459): Record whether a separate human-held secret or OS-mediated confirmation is required for `human` actor kind. F2 may ship with its documented limitation before that decision; the pilot may not rely on human-only acceptance until the decision is recorded.
+- **Fake in-memory team-server test harness (before F1 implementation)** (#460): Provide injectable transport and clock behavior so server and client tests exercise signatures, replay rejection, failures, and sync without starting a real network server, model CLI, or cmux session.
+- **Backup and restore drill runbook and rehearsal (part of F1 acceptance)** (#461): Document the consistent `node:sqlite` backup and restore procedure, then rehearse it and verify restored event and document-version ids before the pilot.
 
 ## Out of scope
 
