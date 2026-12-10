@@ -19,7 +19,7 @@ Each member trusts teammates with design content, but does not grant them comman
 
 1. In a 3–6 member pilot, at least 90% of decisions recorded while online appear with decision id and sync age in another member's next newly started agent session within five minutes, without manual copying. Measure from server append time to the first successful context load in a different member's session; report missed loads and offline sessions separately.
 2. In the pilot, every accepted design-room document version is attributable to one proposing machine and a different accepting human member, and no stale-base proposal overwrites a newer version. Verify by auditing the server event history and exercising a two-proposer collision.
-3. In the pilot, at least 80% of decisions used in a subsequent design discussion are cited by ledger id or linked full entry, and every recorded decision has an actor, rationale, and time. Sample the first 20 eligible discussions or all discussions if fewer than 20; this measures shared understanding rather than the number of tools installed.
+3. In the pilot, at least 80% of decisions used in subsequent design-room changeset review rationales and new decision rationales are cited by ledger id or linked full entry, and every recorded decision has an actor, rationale, and time. Manually audit the first 20 eligible rationales or all eligible rationales if fewer than 20. No sub-feature automates this pilot metric; it measures shared understanding rather than the number of tools installed.
 4. After a server restart and restore of a documented backup, accepted document versions and ledger entries remain readable in order. Verify with a restore drill before the pilot.
 
 These targets are pilot acceptance criteria, not claims about current behavior. Capture a baseline of manual relays and context mismatches in the same pilot before judging reduction. The server coordinates only; it never starts models or dispatches work to member machines.
@@ -32,18 +32,20 @@ These targets are pilot acceptance criteria, not claims about current behavior. 
 | F2 | Member connection and identity | Connection | Human members; agents | F1 |  |
 | F3 | Shared decision ledger | Decisions | Human members; agents | F2 |  |
 | F4 | Claude decision context | Decisions | Agents; human members | F3 |  |
-| F5 | Codex and OpenCode decision context | Decisions | Agents; human members | F4 |  |
+| F5 | Codex and OpenCode decision context | Decisions | Agents; human members | F3 |  |
 | F6 | Versioned design-room documents | Design room | Human members; agents | F2 |  |
 | F7 | Changeset review and acceptance | Design room | Human members; agents | F6 |  |
-| F8 | Offline cache and queued writes | Resilience | Human members; agents | F3, F7 |  |
-| F9 | Read-only repository mirror | Resilience | Human members | F6, F7 |  |
+| F8 | Offline read cache | Resilience | Human members; agents | F3, F6 |  |
+| F9 | Queued offline writes | Resilience | Human members; agents | F3, F7, F8 |  |
+| F10 | Read-only repository mirror | Resilience | Human members | F6, F7 |  |
 
 ### F1. Team server and machine access
 
 As an operator, I want a headless, self-hosted server and an explicit machine allowlist, so only enrolled machines can reach team content and I can revoke access.
 
-- Given an operator starts the server, When it binds its configured address, Then it serves plain HTTP for deployment behind operator-provided HTTPS (for example a reverse proxy or Tailscale) and does not perform NAT traversal or start a model.
-- Given a member has generated an Ed25519 keypair, When the operator adds its public key with an admin CLI, Then signed requests from that key are authorized as one named member and requests from unknown keys are rejected. The server rejects replayed or expired signed requests.
+- Given an operator runs the foreground `maestro team serve` command with valid configuration and a writable database, When it binds its configured address, Then it serves plain HTTP for deployment behind operator-provided HTTPS (for example a reverse proxy or Tailscale), stays in the foreground for operator-provided process supervision such as systemd, and does not perform NAT traversal or start a model. The deployment guide documents supervision.
+- Given server configuration is invalid or its database cannot be written, When the operator starts `maestro team serve`, Then it exits nonzero with a clear diagnostic instead of serving partial state.
+- Given a member has generated an Ed25519 keypair, When the operator adds its public key with an admin CLI, Then requests signed by that key are authorized as one named member and requests from unknown keys are rejected. Each signature covers the HTTP method, path, body hash, timestamp, and a unique nonce. The server rejects timestamps outside a ±5-minute window and nonces already seen while their signed timestamp remains within that window; it evicts nonce records only after that timestamp can no longer pass validation, so replay storage stays bounded without reopening the replay window.
 - Given the operator removes a key with the admin CLI, When that machine makes its next request, Then the server rejects it, including a request to read cached server content. Existing local copies cannot be recalled.
 - Given a server restart, When the store reopens, Then the allowlist, append-only ledger events, and accepted document versions remain in `node:sqlite`. The operator can make and restore a consistent database backup using documented commands, and the restore drill recovers the same event and version ids.
 
@@ -74,9 +76,10 @@ As a member using Claude Code, I want my new agent sessions to receive current d
 
 - Given the machine is connected, When a Claude session starts, Then its SessionStart hook loads a bounded digest of active decisions and open questions, with ledger ids and sync time, before the agent works. Superseded decisions are omitted from the active digest; full entries remain fetchable by MCP tool.
 - Given the digest exceeds its documented token budget, When it is built, Then it truncates deterministically with an explicit omitted-count marker and preserves a way to fetch full entries. It never silently presents an incomplete list as complete.
-- Given the server cannot be reached, When the session starts, Then the hook uses the last cached digest and labels it stale with the age of the last successful sync.
+- Given a cached digest exists, When a Claude session starts, Then the hook serves it immediately while it refreshes when possible; if it waits for a fetch, the fetch has a timeout of at most two seconds. The hook never blocks session start for more than two seconds. If the server cannot be reached, it labels the cached digest stale with the age of the last successful sync; without a cache it says unavailable.
+- Given the Claude hook successfully fetches a digest, When it records the result, Then it stores only the last fetched digest and sync metadata in one row of a local `node:sqlite` cache table in the member checkout's `.maestro/maestro.db`, created through an append-only migration, so the next session can reuse it without F8.
 
-Use the existing Claude SessionStart integration as the first delivery seam. The hook must not block session startup indefinitely.
+Use the existing Claude SessionStart integration as the first delivery seam. F4 and F5 share one digest-format routine and one digest-cache schema; whichever slice lands first adds the append-only migration. Neither runtime owns a separate definition of active decisions, omission markers, or sync age.
 
 ### F5. Codex and OpenCode decision context
 
@@ -84,9 +87,10 @@ As a member using Codex or OpenCode through Maestro, I want the same bounded dec
 
 - Given a connected member dispatches a Codex or OpenCode role, When Maestro assembles its role prompt, Then it injects the same active-decision and open-question digest format used by F4, including ids and sync time, before work begins. The agent can fetch full entries through the team MCP tools.
 - Given the server is unavailable, When either role prompt is assembled, Then it uses the cached digest and labels it stale with its age; a missing cache is labeled unavailable.
+- Given a role prompt fetches a digest successfully, When Maestro records the result, Then it stores only the last fetched digest and sync metadata in the same one-row local `node:sqlite` cache table specified by F4, created through an append-only migration even if F5 ships first. F5 does not require F8's wider read cache.
 - Given a run lasts across a newer decision, When it needs current state, Then the agent can explicitly refresh through an MCP tool. This slice does not promise unsolicited updates inside an already running session.
 
-Role prompt assembly is the first cross-runtime seam because no equivalent Codex or OpenCode session hook was found in the reviewed code. Whether sessions started outside Maestro can receive the digest remains open.
+Role prompt assembly is the first cross-runtime seam because no equivalent Codex or OpenCode session hook was found in the reviewed code. F4 and F5 share one digest-format routine, and F5 depends directly on F3. Whether sessions started outside Maestro can receive the digest remains open.
 
 ### F6. Versioned design-room documents
 
@@ -94,7 +98,7 @@ As a member, I want shared Markdown architecture documents, so every machine rea
 
 - Given an authorized member requests a design-room document, When the server responds, Then it returns the accepted content, document id, version, and acceptance metadata from its authoritative `node:sqlite` store.
 - Given a human creates the first document through the human CLI or skill, When it is accepted, Then the server assigns version 1 and other members can read it through authenticated CLI and MCP tools.
-- Given a repository has its own `.maestro/docs/` files, When team mode is enabled, Then those feature documents continue through git and are not silently replaced by server content.
+- Given a repository with existing `.maestro/docs/` files and a clean git status, When team mode is enabled without opting into the F10 mirror, Then those files remain byte-identical and git status remains clean.
 
 The server stores only team design content. It does not share code, worktrees, or local file access.
 
@@ -109,21 +113,37 @@ As a human member, I want to review an agent's whole-document proposal before it
 
 Any enrolled human may review except on the proposing machine; the operator has no extra review privilege. Changesets are whole-document replacements; automatic merge and live co-editing are deferred.
 
-### F8. Offline cache and queued writes
+### F8. Offline read cache
 
-As a member whose server connection drops, I want to keep reading the last known design and safely queue proposals, so a temporary outage does not erase my work or disguise stale context.
+As a member whose server connection drops, I want to read the last known decisions and design documents, so an outage does not disguise stale context.
 
-- Given the server is unreachable, When a member or agent reads the ledger or accepted docs, Then it receives the last synced local cache marked stale with last-sync time and age. If nothing has been cached, the read says unavailable.
-- Given an offline agent proposes a document change or raises a question, or a human records a decision, When the connection returns, Then Maestro sends each queued write once using a stable request id and reports accepted, rejected, or stale status. A retried request cannot create duplicate ledger events or proposals.
+- Given the server is unreachable, When a member or agent reads the ledger or accepted docs, Then it receives the last synced local content marked stale with last-sync time and age. If nothing has been cached, the read says unavailable.
+- Given a successful sync, When Maestro stores ledger entries and accepted docs, Then it extends the one-row digest cache specified by F4 and F5 with those records in the member checkout's `.maestro/maestro.db` through append-only migrations. If neither context slice has shipped, F8 creates the same compatible digest-cache table before extending the store. A second process in the same checkout can read the cache after the first exits.
+- Given F4 or F5 is present, When its context loader uses the shared digest cache after F8 is installed, Then it still reads the same last fetched digest and sync metadata; F8 does not require either runtime slice to ship.
+
+### F9. Queued offline writes
+
+As a member working through a connection loss, I want my permitted writes queued locally, so I can send them once the server returns without duplicating or overwriting newer work.
+
+- Given an offline agent proposes a document change or raises a question, or a human records a decision, When the connection returns, Then Maestro sends each queued write using a stable request id and reports accepted, rejected, or stale status. A retried request cannot create duplicate ledger events or proposals.
 - Given a queued changeset's base version is no longer current, When sync sends it, Then it becomes stale under F7 and does not overwrite the accepted document. Queued human accept and reject actions are not supported because the review state can change while offline.
+- Given the process exits after queueing a permitted write, When it restarts before reconnecting, Then the write remains in the local `node:sqlite` store and can be sent after reconnect.
 
-### F9. Read-only repository mirror
+### F10. Read-only repository mirror
 
 As a member, I want accepted team documents mirrored into my repository for history and review, so I can inspect them locally without creating a second editable source of truth.
 
 - Given a member opts into mirroring, When an accepted team document version syncs, Then Maestro writes its content and version metadata under `.maestro/docs/team/` as a read-only projection. The server version remains authoritative.
 - Given someone edits a mirrored file locally, When the next sync runs, Then Maestro reports the divergence and does not treat the edit as a team changeset or silently publish it. The member must propose through F7.
 - Given mirroring is disabled, When team content syncs, Then no repository file is written; authenticated reads and the local cache still work.
+
+## Supporting tasks
+
+- **Team-mode skill and human CLI surface (dev-owned):** Provide `key`, `connect`, `decide`, `accept`, and `reject` actions, with the human confirmation and actor-kind behavior described in F2. This work unblocks F2, F3, and F7; agent MCP tools retain their narrower permissions.
+- **Deployment guide (before pilot):** Extend `docs/setup.md` with team-server setup behind operator-provided HTTPS via reverse proxy or Tailscale, public-key enrollment and revocation, foreground-command supervision, and backup and restore instructions.
+- **Human-identity threat-model decision (with F2; decision before pilot):** Record whether a separate human-held secret or OS-mediated confirmation is required for `human` actor kind. F2 may ship with its documented limitation before that decision; the pilot may not rely on human-only acceptance until the decision is recorded.
+- **Fake in-memory team-server test harness (before F1 implementation):** Provide injectable transport and clock behavior so server and client tests exercise signatures, replay rejection, failures, and sync without starting a real network server, model CLI, or cmux session.
+- **Backup and restore drill runbook and rehearsal (part of F1 acceptance):** Document the consistent `node:sqlite` backup and restore procedure, then rehearse it and verify restored event and document-version ids before the pilot.
 
 ## Out of scope
 
@@ -138,6 +158,7 @@ As a member, I want accepted team documents mirrored into my repository for hist
 
 - **Human identity on a shared machine:** The v1 choice is one key per machine mapped to one accountable member, with `human` or `agent` actor kind, separate human CLI/skill review actions, and no agent MCP accept or decide tools. This prevents accidental agent approval through the supported interface but is not cryptographic proof of a human; an agent with arbitrary local shell and private-key access may forge a human request. Security design must decide whether a separate human-held secret or OS-mediated confirmation is required before the pilot. Until then, do not present human-only actions as a strong security boundary.
 - **Cross-runtime coverage:** Claude SessionStart is available now; Codex and OpenCode use Maestro's role prompt seam. Sessions launched outside Maestro and already-running sessions do not get automatic propagation. Confirm whether that coverage meets the pilot's actual workflow before claiming Outcome 1.
+- **MCP client placement:** HLD must choose whether team MCP tools live inside the existing loopback daemon and make outbound signed calls, or use a separate client module. Either placement must preserve the existing local daemon authorization boundary and the signed server-request contract.
 - **Server security and reachability:** Operators must provide HTTPS, protect the machine key and database backup, and secure the admin CLI. Key revocation takes effect on the next server request but cannot erase previously cached content. Document the threat model and setup before enrollment.
 - **Durability:** `node:sqlite` is the authoritative store, with append-only ledger events and retained document versions. F1 requires a consistent backup and restore drill. Backup frequency, retention, and recovery-time targets need an operator choice for the pilot; no automatic off-site backup is assumed.
 - **Digest size and staleness:** Token limits may omit an important active decision, and offline agents can act on stale content. The digest shows omissions and sync age; the pilot should record missed decisions and tune the budget from observed use.
