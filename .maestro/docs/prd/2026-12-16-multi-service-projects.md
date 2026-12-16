@@ -1,5 +1,5 @@
 # Multi-service projects
-**Status:** Draft
+**Status:** Approved
 
 ## Problem
 
