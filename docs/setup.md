@@ -109,6 +109,12 @@ Only bugs and epics have priority. `priority:0` (P0 Security) is reserved for se
 
 Roles with `grants: {issues: true}` can use the eight worker `issue_*` tools: search, get, create, update, link, unlink, comment and relations. The grant defaults to `false`; `triager` and `pm` have it enabled.
 
+### Branch-only bugs
+
+Branch-only bugs are never filed. Before filing a bug, check whether it reproduces on main or its faulty code exists on main (`git merge-base` or `origin/main`); if unsure, treat it as branch-only. File bugs on main without extra confirmation; public `/maestro:report-bug` reports keep their dry run, preview and confirmation. The worktree's lead tracks branch-only bugs in its task tree (`task_add`) or a gitignored notes file under `.maestro/runs/`, and resolves or explicitly carries over each one before `pr_create` or merge. Workers report bugs to their controller, which decides.
+
+`configure_check` reports the `branch-bugs` rule as missing for AGENTS.md or CLAUDE.md blocks stamped before this rule existed.
+
 ### Shared serve host
 
 Maestro serves docs, mockups and UX reviews from one on-demand host per machine and user, shared by every project. The hidden `_serve-host` process listens on `127.0.0.1:47991`, next to the MCP daemon's 47990; a conflict there fails host startup and never kills an unknown process. Its record, log, lock, token and registry live with the daemon state under `$XDG_STATE_HOME/maestro` (or `~/.local/state/maestro`): `serve-host.json`, `serve-host.log`, `serve-host.json.lock`, `serve-host.token` (mode `0600`) and `serve-host-registry.json`. Control calls use the token and accept only loopback requests.

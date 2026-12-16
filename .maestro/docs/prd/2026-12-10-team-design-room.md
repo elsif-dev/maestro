@@ -3,163 +3,206 @@
 
 ## Problem
 
-Small teams designing one product with agents currently keep separate local pictures of the architecture. Decisions and questions travel through people copying text between sessions. An agent may proceed from an old or half-agreed choice, and competing document edits can diverge without a shared acceptance point. The approved concept and 2026-12-10 interview notes identify these pains; they do not establish a measured baseline for propagation time or drift frequency.
+Small teams designing one product with agents currently keep separate local pictures of the architecture. Decisions and questions travel through people copying text between sessions. An agent may proceed from an old or half-agreed choice, and competing document edits can diverge without a shared acceptance point. The approved concept, the 2026-12-10 interview notes, and the 2026-12-16 Slack pivot notes identify these pains. They do not establish a measured baseline for propagation time or drift frequency.
 
-The smallest useful outcome is that a decision recorded by one member appears, with its source, in another member's next agent session, while a shared architecture document can be proposed by an agent and accepted by a different human without silently overwriting a concurrent edit. A ledger alone would leave design documents fragmented.
+**Amended (2026-12-16):** The smallest useful outcome is unchanged in kind. A decision one member records in the project's maestro Slack channel appears, with its Slack source, in another member's next agent session, and a shared architecture document can be proposed by an agent and accepted by a different human. The accepted document lands in git only when its base blob is still current, so a concurrent edit is not overwritten quietly. A ledger alone would leave design documents fragmented. Propagation depends on an agent syncing the channel into the local cache; the session hook reads that cache and does not call Slack itself.
 
 ## Who it serves
 
-- **Human architects and product teammates in groups of 3–6:** agree on decisions, answer open questions, and accept proposed PRD, ADR, and design document revisions without relaying them by hand.
-- **Their local coding agents:** read the current shared decisions and documents, raise questions, and propose document changes while working in each member's own runtime and subscription.
-- **The member operating the server:** enroll and revoke machines, back up the authoritative data, and keep the service reachable. This operator gains no special design approval power.
+- **Human architects and product teammates in groups of 3–6:** agree on decisions, answer open questions, and accept proposed PRD, ADR, and design document revisions in Slack, without relaying them by hand.
+- **Their local coding agents:** read the current shared decisions and the git design documents, raise questions, and propose document changes while each member keeps their own runtime and subscription.
+- **The member who configures the project's team block and Slack channel:** commit the shared `team:` block and point it at one maestro channel. **Amended (2026-12-16):** Configuring the block grants no special approval power. This member records decisions and accepts proposals under the same rules as every other human Slack user.
 
-Each member trusts teammates with design content, but does not grant them command execution on their machine. Code and repository feature documents continue through git.
+Each member trusts teammates with design content, and does not grant them command execution on their machine. Code stays in git. Accepted design documents live in git under `.maestro/docs/team/`. The decision ledger lives in the shared Slack channel. Maestro holds no Slack credentials.
 
 ## Outcomes
 
-1. In a 3–6 member pilot, at least 90% of decisions recorded while online appear with decision id and sync age in another member's next newly started agent session within five minutes, without manual copying. Measure from server append time to the first successful context load in a different member's session; report missed loads and offline sessions separately.
-2. In the pilot, every accepted design-room document version is attributable to one proposing machine and a different accepting human member, and no stale-base proposal overwrites a newer version. Verify by auditing the server event history and exercising a two-proposer collision.
-3. In the pilot, at least 80% of decisions used in subsequent design-room changeset review rationales and new decision rationales are cited by ledger id or linked full entry, and every recorded decision has an actor, rationale, and time. Manually audit the first 20 eligible rationales or all eligible rationales if fewer than 20. No sub-feature automates this pilot metric; it measures shared understanding rather than the number of tools installed.
-4. After a server restart and restore of a documented backup, accepted document versions and ledger entries remain readable in order. Verify with a restore drill before the pilot.
+1. **Amended (2026-12-16):** In a 3–6 member pilot, at least 90% of decisions posted to the channel appear, with ledger id and sync age, in another member's next newly started agent session within five minutes of the Slack post, without manual copying. Measure from the Slack message time to the first context load that contains that decision in the other member's new session. The hook reads only the local cache, so the result depends on an agent-driven sync into that checkout. Report sessions that never synced, and checkouts with team mode disabled, separately.
+2. **Amended (2026-12-16):** In the pilot, every design-room document version that lands on the default branch is attributable to one proposing Slack user or agent-marked post and a different accepting Slack human. A proposal whose base blob is no longer the default-branch blob never lands. Verify by auditing the Slack channel and git history, and by a two-proposer collision: accept two proposals from the same base, land one, and confirm the other is marked stale in its thread and does not land.
+3. **Amended (2026-12-16):** In the pilot, at least 80% of decisions used in later design-room review rationales and new decision rationales cite a ledger id or link the Slack message, and every recorded decision has a Slack user, a rationale, and a time. Manually audit the first 20 eligible rationales, or all of them when fewer than 20 exist. No sub-feature automates this pilot metric. It measures shared understanding.
+4. **Amended (2026-12-16):** With team mode disabled, Maestro makes no Slack calls and activates no team hooks, digest injection, or team tools, and team mode itself writes nothing to the repository. With Slack unavailable, Slack-backed reads are labeled stale with age, or unavailable when no cache exists, and writes fail with a clear error and are not queued. Verify with a disabled `team` block and with the fake Slack fixture returning failure.
 
-These targets are pilot acceptance criteria, not claims about current behavior. Capture a baseline of manual relays and context mismatches in the same pilot before judging reduction. The server coordinates only; it never starts models or dispatches work to member machines.
+These targets are pilot acceptance criteria, except outcome 4, which is a release check. They are not claims about current behavior. Capture a baseline of manual relays and context mismatches in the same pilot before judging reduction. Team mode shares design context only. It never starts models or dispatches work to member machines.
 
 ## Sub-features
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Team server and machine access | Connection | Operator; human members | — | #446 |
-| F2 | Member connection and identity | Connection | Human members; agents | F1 | #447 |
-| F3 | Shared decision ledger | Decisions | Human members; agents | F2 | #448 |
-| F4 | Claude decision context | Decisions | Agents; human members | F3 | #449 |
-| F5 | Codex and OpenCode decision context | Decisions | Agents; human members | F3 | #451 |
-| F6 | Versioned design-room documents | Design room | Human members; agents | F2 | #452 |
-| F7 | Changeset review and acceptance | Design room | Human members; agents | F6 | #453 |
-| F8 | Offline read cache | Resilience | Human members; agents | F3, F6 | #454 |
-| F9 | Queued offline writes | Resilience | Human members; agents | F3, F7, F8 | #455 |
-| F10 | Read-only repository mirror | Resilience | Human members | F6, F7 | #456 |
+| F1 | Team config and enablement | Connection | Configuring member; human members | — | #503 |
+| F2 | Slack connection and identity | Connection | Human members; agents | F1 | #447 |
+| F3 | Shared decision ledger in Slack | Decisions | Human members; agents | F2 | #448 |
+| F8 | Throttled sync and stale read cache | Decisions | Human members; agents | F3 | #454 |
+| F4 | Claude decision context | Decisions | Agents; human members | F3, F8 | #449 |
+| F5 | Codex and OpenCode decision context | Decisions | Agents; human members | F3, F8 | #451 |
+| F6 | Design-room documents in git | Design room | Human members; agents | F1 | #452 |
+| F7 | Changeset review and acceptance | Design room | Human members; agents | F3, F6, F8 | #453 |
 
-### F1. Team server and machine access
+### F1. Team config and enablement
 
-As an operator, I want a headless, self-hosted server and an explicit machine allowlist, so only enrolled machines can reach team content and I can revoke access.
+**Amended (2026-12-16):** As a member who configures the project, I want a committed team block that stays off until the team enables it, so a checkout gains Slack behavior only when this repository has opted in.
 
-- Given an operator runs the foreground `maestro team serve` command with valid configuration and a writable database, When it binds its configured address, Then it serves plain HTTP for deployment behind operator-provided HTTPS (for example a reverse proxy or Tailscale), stays in the foreground for operator-provided process supervision such as systemd, and does not perform NAT traversal or start a model. The deployment guide documents supervision.
-- Given server configuration is invalid or its database cannot be written, When the operator starts `maestro team serve`, Then it exits nonzero with a clear diagnostic instead of serving partial state.
-- Given a member has generated an Ed25519 keypair, When the operator adds its public key with an admin CLI, Then requests signed by that key are authorized as one named member and requests from unknown keys are rejected. Each signature covers the HTTP method, path, body hash, timestamp, and a unique nonce. The server rejects timestamps outside a ±5-minute window and nonces already seen while their signed timestamp remains within that window; it evicts nonce records only after that timestamp can no longer pass validation, so replay storage stays bounded without reopening the replay window.
-- Given the operator removes a key with the admin CLI, When that machine makes its next request, Then the server rejects it, including a request to read cached server content. Existing local copies cannot be recalled.
-- Given a server restart, When the store reopens, Then the allowlist, append-only ledger events, and accepted document versions remain in `node:sqlite`. The operator can make and restore a consistent database backup using documented commands, and the restore drill recovers the same event and version ids.
+The block lives in the committed `.maestro/config.yml` and is validated by `ConfigSchema`. A missing `team` key means team mode is off. `enabled` defaults to false. When `enabled` is true, `slack.channel.id` and `slack.channel.name` are required. When the channel object is present while disabled, both fields are still non-empty strings, so a typo is caught before enablement. Unknown keys fail validation. The same committed channel is the team's one maestro channel.
 
-Use Node HTTP and `node:crypto` Ed25519; add no runtime dependency or native module. Server configuration follows the repository rule that only `src/config/` and `src/runner/` read `process.env`. Existing migrations are append-only.
+```yaml
+team:
+  enabled: false
+  slack:
+    channel:
+      id: C0123CHANNEL
+      name: maestro
+```
 
-### F2. Member connection and identity
+Team modules receive the parsed config. They do not read `process.env`. The repository rule still holds: only `src/config/` and `src/runner/` read `process.env`. This work adds no runtime dependency, no native module, and no non-erasable TypeScript.
 
-As a member, I want to connect my machine and inspect its identity, so I can join a team without moving my model credentials or confusing my actions with an agent's.
+**Amended (2026-12-16):** Team tools are registered on each MCP connection when `team.enabled` is true at registration time. That connection keeps the tool list it registered. Enabling or disabling team mode during a live session takes effect on reconnect, consistent with existing config staleness behavior. While team mode is disabled, team mode writes nothing to the repository.
 
-- Given no team key exists on my machine, When I run `maestro team key`, Then Maestro generates one protected local Ed25519 keypair and prints the public key for out-of-band enrollment without printing the private key. Repeated calls show the same public key until I explicitly rotate it.
-- Given the operator has enrolled my public key, When I configure the server URL and run a connection check, Then Maestro signs a request and shows the team, member, and last successful sync time. A refused, revoked, or unreachable connection is reported distinctly.
-- Given a human uses the human-facing CLI or skill action, When it sends a request, Then it declares actor kind `human` and the server records the enrolled member and machine. Agent MCP tools declare actor kind `agent`; they expose read, propose, and raise-question operations but no decide, accept, or reject operation. The server refuses decision and review operations sent as `agent`.
-- Given one machine key is used by several local processes, When the server attributes an action, Then it attributes it to that one enrolled member and machine, never to an unverified individual local user. The member is responsible for private-key custody and for human confirmation at the local CLI.
+- Given a committed config with no `team` block, or with `team.enabled` false, When an MCP connection is registered, Then that connection has no team tools, Maestro injects no decision digest, the team hook adds no team output, Maestro makes no Slack call, and team mode writes nothing to the repository.
+- Given `team.enabled` is true when an MCP connection is registered, When that connection lists its tools, Then the team tools are on that connection.
+- Given `team.enabled` changes after a connection has registered its tools, When the client keeps using that connection, Then the registered tool list stays as it was, and a reconnect registers tools from the `team.enabled` value at the new registration.
+- Given `team.enabled` is true and `slack.channel` has a non-empty id and name, When `ConfigSchema` validates the committed file, Then every member checkout of that revision uses that channel for team mode.
+- Given `enabled` is true and the channel id or name is missing, or the `team` block contains an unknown field, When config loads, Then validation fails with a field-specific error and team mode does not start from a partial block.
 
-**Assumption:** A member machine represents one accountable human. Actor kind plus a human-facing confirmation flow separates normal agent and human operations, but a process with unrestricted access to the machine key can impersonate a human request. The security boundary and any stronger proof of human presence remain an explicit risk below.
+### F2. Slack connection and identity
 
-### F3. Shared decision ledger
+**Amended (2026-12-16):** As a member, I want a connection check against our maestro channel and a clear Slack identity, so I can join the team without giving Maestro a Slack token or mistaking an agent post for a human decision.
 
-As a human member, I want one append-only record of decisions and open questions, so the team can see what is settled, why, and what still needs an answer.
+**Amended (2026-12-16):** The team skill checks the current session's own MCP tools for a Slack MCP that can read and post in the configured channel. The check does not look at another session's tools. Maestro does not embed an MCP client and does not store a Slack credential. The check reports the Slack user, the channel id and name, and the last successful sync time.
 
-- Given a human submits a decision through the human CLI or skill, When the server appends it, Then it stores an immutable id, time, member, rationale, decision text, and any superseded decision ids; earlier entries remain readable.
-- Given an agent raises an open question, When the server appends it, Then it stores the question, source machine and actor kind as an event that any member can read. An agent request to decide or close it is rejected.
-- Given a human answers or supersedes an entry, When the server records that action, Then it appends a new event and derives current state without rewriting prior events. The server exposes current decisions, open questions, and full history through authenticated reads and MCP tools.
+**Assumption (accepted, 2026-12-16):** Members are Slack users. The Slack MCP acts as the signed-in Slack user, so an agent that can call Slack write tools could forge a human-looking post. Maestro's team tools never expose decide, accept, or reject, and the skill does not instruct an agent to perform those actions. That limit is not a cryptographic boundary. #459 is settled on this risk.
+
+- Given team mode is enabled and the current session's own MCP tools include a Slack MCP that can read and post in the configured channel, When the member runs the team connection check, Then Maestro reports success with the Slack user, the channel id and name, and the last successful sync time.
+- Given the current session's own MCP tools have no Slack MCP, its Slack auth is expired, the channel id is not found, or the signed-in user is not a member of the channel, When the connection check runs, Then Maestro reports that case on its own and does not report success. A transport failure is reported separately from those four cases.
+- Given an agent posts through a Maestro team tool, When the message appears in the channel, Then the message shows a visible agent marker and the Slack user the MCP is acting as.
+- Given a ledger decision or a changeset acceptance is evaluated, When Maestro decides whether it counts, Then it counts only a human action in the Slack client, by reaction or thread reply, from a Slack user, and agent-marked actions do not count. The Maestro team tools are read, propose, raise-question, check-before-read, ingest, and sync. They include no decide, accept, or reject tool.
+
+### F3. Shared decision ledger in Slack
+
+**Amended (2026-12-16):** As a human member, I want one Slack channel to hold our decisions and open questions, so the team can see what is settled, why, and what still needs an answer.
+
+Each ledger event is one Slack message: a decision, an open question, an answer, or a supersede. Maestro tools format the messages agents are allowed to post, and they parse channel history into active decisions, open questions, and history. Agents may post open questions only. A decision, answer, or supersede counts only when a Slack user posts it from the Slack client without the agent marker. History is derived by reading messages. Maestro does not rewrite a Slack message to edit the past.
+
+**Assumption (draft, 2026-12-16):** A ledger message starts with the visible line `maestro-team <kind>` or `maestro-team agent <kind>`. Kind is `decision`, `question`, `answer`, or `supersede`. The event id is the Slack message timestamp. A decision or supersede includes the text and a rationale. A decision may name ids it retires. An answer names the question id and the answer text. A question includes the question text. A message that misses its required fields is reported as invalid and does not enter the active set. **Amended (2026-12-16):** `docs/setup.md` (#458) locks this grammar and the accept and reject tokens. That lock is a precondition for starting F3 and F7 build work.
+
+**Assumption (draft, 2026-12-16):** The parser reports edits and deletions and never hides them. An edited message stays the same event id, uses the edited body, and is listed as edited. A message Slack marks deleted, or a timestamp that was inside a previously fetched range and is absent when that same range is read again, is withdrawn: it leaves the active set and remains listed under withdrawn. Messages older than the history window Slack returns are not treated as withdrawn. The sync reports that older history is unavailable. The digest includes a count of edits and withdrawals observed on the latest sync.
+
+- Given a Slack user posts a valid decision, answer, or supersede from the Slack client without the agent marker, When a sync parses the channel, Then the event is stored under its Slack timestamp with that Slack user, the message time, and its text, and earlier events remain in history.
+- Given an agent calls raise-question, When Maestro posts, Then the channel gains one agent-marked question message.
+- Given an agent-marked message uses kind decision, answer, or supersede, When the parser runs, Then that message does not settle or retire a decision.
+- Given the channel has ledger messages, When a member or agent uses the team read tool, Then the tool returns the derived active decisions, open questions, and history, including invalid, edited, and withdrawn entries in the report.
+- Given a ledger message is edited or deleted inside a range the checkout has already fetched, When the next sync parses that range, Then the report includes the edit or the withdrawal, a deleted event leaves the active set, and the parser does not drop the change without a report.
+
+### F8. Throttled sync and stale read cache
+
+**Amended (2026-12-16):** As a member, I want Slack history reads claimed once a minute in this checkout, so agents share one cache and a failed write is not stored for later.
+
+Maestro does not call Slack, and it cannot throttle the agent's Slack MCP call itself. The team skill instructs the agent to call the check-before-read tool before any channel history read. That tool returns either the cached digest and the instruction not to call Slack, or a sync claim with the `oldest` Slack timestamp to read from. The claim is recorded atomically in the checkout's `.maestro/maestro.db`, using the store's transactional claim idiom (the same immediate-transaction claim pattern as the lease database), so only one session in a minute is told to read. The agent calls its own Slack MCP only when it holds that claim, then passes the raw Slack tool output to Maestro's ingest tool. Ingest updates the cursor and cache only for a valid claim. An ingest without a valid claim does not move the cursor. Enforcement of the Slack call itself rests on the skill instruction.
+
+A cache whose last successful sync is less than a minute old returns "do not call Slack" and no new claim. A session that does not receive the claim is also told not to call Slack and receives the current cache with its real age. If the last attempt was rate-limited, the next claim waits at least the `Retry-After` interval when Slack sent one, and otherwise one minute. While a refresh is due but not granted, or the last attempt failed, readers get the cache labeled stale with its age, or unavailable when no successful cache exists. The clock is injectable.
+
+The cache is added by one append-only migration. It holds the sync cursor, the last successful sync time, the open claim, the parsed ledger state needed to notice edits and deletions, and the shared digest fields F4 and F5 read. F4 and F5 do not add a second cache schema. Design documents are read from git and are not copied into this cache.
+
+Team writes, including propose and raise-question, fail with a clear error when Slack is unavailable or rate-limits the post. Maestro does not queue them.
+
+- Given the last successful sync is less than one minute old, When a session calls check-before-read, Then the tool returns the cached digest, tells the agent not to call Slack, and records no new claim.
+- Given the cache is due and no claim is held, When two sessions call check-before-read together, Then one transaction grants exactly one claim carrying the `oldest` timestamp to read from, and the other session is told not to call Slack.
+- Given an agent holds a valid claim and passes that claim's raw Slack tool output to ingest, When ingest runs, Then Maestro parses the output and updates the cursor and the shared cache.
+- Given an ingest arrives without a valid claim, When Maestro handles it, Then the cursor and cache stay unchanged.
+- Given the team skill is in use, When the agent is about to read Slack history, Then the skill tells it to call check-before-read first and to call Slack only when that tool returns a claim. Maestro does not block the Slack MCP call itself.
+- Given Slack returns a rate-limit error on an ingest, When the next check-before-read runs, Then Maestro grants no claim until the `Retry-After` interval has elapsed when one was given, otherwise until one minute has elapsed, and readers receive the cached digest labeled stale with its age.
+- Given a successful ingest, When Maestro stores the result, Then it writes the shared digest and ledger cache through one append-only migration in the checkout's `.maestro/maestro.db`, and the F4 hook and the F5 dispatch brief read that same schema.
+- Given Slack cannot be reached, auth is expired, or the current session has no Slack MCP, When a member or agent reads the ledger or digest, Then the read returns the cached content labeled stale with its age, or unavailable when the checkout has no successful cache.
+- Given Slack is unavailable or rate-limits a post, When a member or agent attempts a team write, Then the write fails with a clear error and Maestro does not queue it for a later sync.
 
 ### F4. Claude decision context
 
-As a member using Claude Code, I want my new agent sessions to receive current decisions automatically, so I can work from the team's shared design without pasting a digest.
+**Amended (2026-12-16):** As a member using Claude Code, I want a new session to receive the cached decision digest immediately, so I can work from the team's shared design without pasting it, and without the hook calling Slack.
 
-- Given the machine is connected, When a Claude session starts, Then its SessionStart hook loads a bounded digest of active decisions and open questions, with ledger ids and sync time, before the agent works. Superseded decisions are omitted from the active digest; full entries remain fetchable by MCP tool.
-- Given the digest exceeds its documented token budget, When it is built, Then it truncates deterministically with an explicit omitted-count marker and preserves a way to fetch full entries. It never silently presents an incomplete list as complete.
-- Given a cached digest exists, When a Claude session starts, Then the hook serves it immediately while it refreshes when possible; if it waits for a fetch, the fetch has a timeout of at most two seconds. The hook never blocks session start for more than two seconds. If the server cannot be reached, it labels the cached digest stale with the age of the last successful sync; without a cache it says unavailable.
-- Given the Claude hook successfully fetches a digest, When it records the result, Then it stores only the last fetched digest and sync metadata in one row of a local `node:sqlite` cache table in the member checkout's `.maestro/maestro.db`, created through an append-only migration, so the next session can reuse it without F8.
+**Amended (2026-12-16):** F4 extends the existing SessionStart command, `maestro configure check --hook`. It does not add a second hook entry, so session start spawns no extra process. When team mode is disabled, that command returns immediately and adds no team output. When team mode is enabled, the same command reads the shared cache from F8 and includes the digest of active decisions and open questions, with ledger ids and sync age. Superseded and withdrawn decisions are omitted from the active digest. Full entries remain available through the team read tool. The command still returns within two seconds and makes no Slack call. The team skill tells the agent to call check-before-read at session start, to call Slack only when a claim is returned, and to ingest the raw result. A sync after the hook updates the cache for a later refresh and for the next session. F4 and F5 share one digest routine over the F8 cache. Either slice may ship first and include that routine. The routine's numeric budget is one shared constant documented in the setup guide.
 
-Use the existing Claude SessionStart integration as the first delivery seam. F4 and F5 share one digest-format routine and one digest-cache schema; whichever slice lands first adds the append-only migration. Neither runtime owns a separate definition of active decisions, omission markers, or sync age.
+**Assumption (open):** This PRD does not fix the budget number. The pilot may change the constant. Truncation behavior below is required at whatever budget is set.
+
+- Given team mode is disabled, When Claude SessionStart runs `maestro configure check --hook`, Then that same command returns immediately, adds no team digest, and session start spawns no second hook process.
+- Given team mode is enabled and a cached digest exists, When Claude SessionStart runs `maestro configure check --hook`, Then that command includes the active-decision and open-question digest with ledger ids and sync age, returns within two seconds, and makes no Slack call.
+- Given no cached digest exists and team mode is enabled, When Claude SessionStart runs `maestro configure check --hook`, Then the command includes an unavailable label and returns within two seconds without blocking session start.
+- Given the last successful sync is older than one minute or the latest sync attempt failed, When Claude SessionStart runs `maestro configure check --hook`, Then the command labels the cached digest stale and includes the age of the last successful sync.
+- Given the active set does not fit the shared digest budget, When the digest is built, Then items are kept in Slack-timestamp order, decisions before open questions, the remainder is dropped from the end, and the digest includes an omitted-count marker. The digest does not describe a truncated list as complete.
+- Given the team skill is active, When a Claude session starts, Then the skill instructs the agent to call check-before-read, to call Slack only when a claim is returned, and to ingest the raw Slack output.
 
 ### F5. Codex and OpenCode decision context
 
-As a member using Codex or OpenCode through Maestro, I want the same bounded decision context in those agent runs, so runtime choice does not create a separate design picture.
+**Amended (2026-12-16):** As a member using Codex or OpenCode through Maestro, I want the same cached decision digest in each dispatch, so the runtime does not create a second design picture.
 
-- Given a connected member dispatches a Codex or OpenCode role, When Maestro assembles its role prompt, Then it injects the same active-decision and open-question digest format used by F4, including ids and sync time, before work begins. The agent can fetch full entries through the team MCP tools.
-- Given the server is unavailable, When either role prompt is assembled, Then it uses the cached digest and labels it stale with its age; a missing cache is labeled unavailable.
-- Given a role prompt fetches a digest successfully, When Maestro records the result, Then it stores only the last fetched digest and sync metadata in the same one-row local `node:sqlite` cache table specified by F4, created through an append-only migration even if F5 ships first. F5 does not require F8's wider read cache.
-- Given a run lasts across a newer decision, When it needs current state, Then the agent can explicitly refresh through an MCP tool. This slice does not promise unsolicited updates inside an already running session.
+**Amended (2026-12-16):** The seam is the per-dispatch brief that `dispatch()` assembles and passes to `buildAttempt` in `src/dispatch/launch.ts`. The digest is built fresh from the F8 cache at that moment. It is not the role prompt resolved at config load. This slice does not add a Codex or OpenCode session hook. A running agent can refresh explicitly through check-before-read. Whether a Codex or OpenCode session has a Slack MCP in its own tool list is open. If it does not, the brief still carries the shared cache, and a sync has to come from another session in that checkout that can call Slack.
 
-Role prompt assembly is the first cross-runtime seam because no equivalent Codex or OpenCode session hook was found in the reviewed code. F4 and F5 share one digest-format routine, and F5 depends directly on F3. Whether sessions started outside Maestro can receive the digest remains open.
+- Given team mode is enabled and Maestro dispatches a Codex or OpenCode role, When `dispatch()` assembles the brief, Then the brief includes a digest built fresh for that dispatch from the shared cache, with the same active decisions, open questions, ledger ids, omitted-count marker when truncation applies, and fresh, stale, or unavailable label as F4.
+- Given team mode is disabled, When `dispatch()` assembles the brief, Then the brief contains no team digest.
+- Given the shared cache is missing or the last successful sync is older than one minute, When `dispatch()` assembles the brief, Then a missing cache is labeled unavailable and an older cache is labeled stale with its age.
+- Given a run needs a newer digest, When the agent calls check-before-read, Then Maestro returns the cached digest or a claim as F8 specifies. A running session receives no unsolicited refresh.
+- Given the Codex or OpenCode session's own MCP tools include no Slack MCP, When `dispatch()` assembles the brief, Then Maestro still includes the shared cache and does not require that runtime to call Slack.
 
-### F6. Versioned design-room documents
+### F6. Design-room documents in git
 
-As a member, I want shared Markdown architecture documents, so every machine reads the same accepted PRD, ADR, and design notes.
+**Amended (2026-12-16):** As a member, I want our architecture documents in the repository, so every checkout reads the same accepted PRD, ADR, and design notes from git.
 
-- Given an authorized member requests a design-room document, When the server responds, Then it returns the accepted content, document id, version, and acceptance metadata from its authoritative `node:sqlite` store.
-- Given a human creates the first document through the human CLI or skill, When it is accepted, Then the server assigns version 1 and other members can read it through authenticated CLI and MCP tools.
-- Given a repository with existing `.maestro/docs/` files and a clean git status, When team mode is enabled without opting into the F10 mirror, Then those files remain byte-identical and git status remains clean.
+Documents live under `.maestro/docs/team/` as Markdown. Git is authoritative. The version of a file is its git blob sha. Agents read the file in the checkout or call the team read tool, which returns the content and the blob sha and does not call Slack. Files that already exist under `.maestro/docs/` outside `.maestro/docs/team/` stay byte-identical when team mode runs.
 
-The server stores only team design content. It does not share code, worktrees, or local file access.
+- Given a design-room document is committed under `.maestro/docs/team/`, When a member or agent reads it from the checkout or from the team read tool, Then the content matches that file and the reported version is its git blob sha.
+- Given team mode is enabled, When an agent reads a design-room document, Then the read uses the git file or the team read tool and makes no Slack call.
+- Given a repository already has files under `.maestro/docs/` outside `.maestro/docs/team/`, When team mode is enabled and a team document is added under `.maestro/docs/team/`, Then those existing files remain byte-identical.
 
 ### F7. Changeset review and acceptance
 
-As a human member, I want to review an agent's whole-document proposal before it becomes current, so conflicting edits cannot silently win.
+**Amended (2026-12-16):** As a human member, I want to accept or reject an agent's whole-document proposal in Slack before it can land, so conflicting edits cannot slip onto the default branch.
 
-- Given an agent proposes a whole-document replacement, When the server receives it, Then it stores a pending changeset with proposer machine, document id, proposed content, and the accepted base version without changing the accepted document.
-- Given a human member on a different enrolled machine reviews a pending changeset based on the current version, When that human accepts through the human CLI or skill, Then the server atomically creates the next document version and records both proposer and accepter. A human on the proposing machine and every agent request are refused for acceptance.
-- Given another changeset has already advanced the document, When a human tries to accept the older-base proposal, Then the server marks it stale and does not change the document; the proposer can fetch the new version and submit a new changeset.
-- Given a human rejects a pending changeset, When the server records the review, Then it retains the rejected proposal and rationale in history and leaves the accepted version unchanged.
+A proposal is one Slack thread. The message includes the path under `.maestro/docs/team/`, the full proposed document, the base blob sha, and a visible agent marker when an agent proposed it. A new file uses base `none`. The accepted git file is unchanged when the proposal is posted. Acceptance and rejection are human actions in the Slack client, from a Slack user other than the proposer. Agent-marked actions do not count. The configuring member has no extra review power.
 
-Any enrolled human may review except on the proposing machine; the operator has no extra review privilege. Changesets are whole-document replacements; automatic merge and live co-editing are deferred.
+**Amended (2026-12-16):** On the accepter's later sync, Maestro reads the default branch blob without changing the syncing session's worktree or branch. When the path's blob sha still equals the proposal base (`none` means the path is absent), Maestro creates a fresh branch off the default branch in a temporary worktree, using the existing worktree tooling. The branch is one that tooling accepts, and it is not the syncing session's branch. Maestro commits only that document in the temporary worktree, opens one small docs pull request through the existing pull-request flow, and then removes the temporary worktree. The pull request changes only that document, and its body cites the proposal timestamp, the proposing Slack user, the accepting Slack user, and the base sha. Maestro does not merge the pull request and does not bypass branch protection. The syncing session's worktree and branch are never touched, including when that worktree is dirty. If opening the pull request fails, Maestro still removes the temporary worktree and leaves the syncing worktree unchanged. A later sync for the same proposal reuses that pull request. When the default branch no longer has the base blob, Maestro creates no worktree and no pull request, and posts a stale notice in the thread, including the blob sha now on the default branch. The stale notice carries the agent marker and does not count as a decision.
 
-### F8. Offline read cache
+**Assumption (draft, 2026-12-16):** Accept is a `white_check_mark` reaction on the proposal, or a thread reply whose first line is `maestro-team accept`. Reject is a thread reply whose first line is `maestro-team reject` and whose following lines are the rationale. Other reactions do not count. A rejection is kept in the thread. `docs/setup.md` (#458) locks these tokens with the ledger grammar, and F7 build waits on that lock.
 
-As a member whose server connection drops, I want to read the last known decisions and design documents, so an outage does not disguise stale context.
-
-- Given the server is unreachable, When a member or agent reads the ledger or accepted docs, Then it receives the last synced local content marked stale with last-sync time and age. If nothing has been cached, the read says unavailable.
-- Given a successful sync, When Maestro stores ledger entries and accepted docs, Then it extends the one-row digest cache specified by F4 and F5 with those records in the member checkout's `.maestro/maestro.db` through append-only migrations. If neither context slice has shipped, F8 creates the same compatible digest-cache table before extending the store. A second process in the same checkout can read the cache after the first exits.
-- Given F4 or F5 is present, When its context loader uses the shared digest cache after F8 is installed, Then it still reads the same last fetched digest and sync metadata; F8 does not require either runtime slice to ship.
-
-### F9. Queued offline writes
-
-As a member working through a connection loss, I want my permitted writes queued locally, so I can send them once the server returns without duplicating or overwriting newer work.
-
-- Given an offline agent proposes a document change or raises a question, or a human records a decision, When the connection returns, Then Maestro sends each queued write using a stable request id and reports accepted, rejected, or stale status. A retried request cannot create duplicate ledger events or proposals.
-- Given a queued changeset's base version is no longer current, When sync sends it, Then it becomes stale under F7 and does not overwrite the accepted document. Queued human accept and reject actions are not supported because the review state can change while offline.
-- Given the process exits after queueing a permitted write, When it restarts before reconnecting, Then the write remains in the local `node:sqlite` store and can be sent after reconnect.
-
-### F10. Read-only repository mirror
-
-As a member, I want accepted team documents mirrored into my repository for history and review, so I can inspect them locally without creating a second editable source of truth.
-
-- Given a member opts into mirroring, When an accepted team document version syncs, Then Maestro writes its content and version metadata under `.maestro/docs/team/` as a read-only projection. The server version remains authoritative.
-- Given someone edits a mirrored file locally, When the next sync runs, Then Maestro reports the divergence and does not treat the edit as a team changeset or silently publish it. The member must propose through F7.
-- Given mirroring is disabled, When team content syncs, Then no repository file is written; authenticated reads and the local cache still work.
+- Given an agent calls propose with a path and a full document, When Maestro posts, Then the channel has a proposal thread containing that document, the `.maestro/docs/team/` path, the base blob sha or `none`, and a visible agent marker, and the git file is unchanged.
+- Given a Slack user other than the proposer accepts by the draft accept action, and the action has no agent marker, When the accepter's Maestro next syncs and the default branch still has that base blob, Then Maestro creates a temporary worktree on a fresh branch off the default branch, commits only that document there, opens or reuses one docs pull request through the existing pull-request flow, removes the temporary worktree, and does not merge the pull request.
+- Given the syncing session's worktree is dirty on its own branch, When that sync handles an accepted proposal whose base blob is still current, Then the syncing session's branch, worktree, and uncommitted changes are unchanged, and the document commit exists only on the temporary branch.
+- Given the default branch blob for that path differs from the proposal base, When the accepter's Maestro syncs, Then Maestro creates no worktree, opens no pull request, posts a stale notice in the proposal thread, and leaves the syncing worktree unchanged.
+- Given a different Slack user posts the draft reject reply with a rationale, and the reply has no agent marker, When the thread is parsed, Then the rejection and rationale remain in the thread and Maestro opens no pull request.
+- Given the proposer Slack user, or any agent-marked reaction or reply, attempts to accept or reject, When the parser evaluates the action, Then the action does not count as acceptance or rejection.
 
 ## Supporting tasks
 
-- **Team-mode skill and human CLI surface (dev-owned)** (#457): Provide `key`, `connect`, `decide`, `accept`, and `reject` actions, with the human confirmation and actor-kind behavior described in F2. This work unblocks F2, F3, and F7; agent MCP tools retain their narrower permissions.
-- **Deployment guide (before pilot)** (#458): Extend `docs/setup.md` with team-server setup behind operator-provided HTTPS via reverse proxy or Tailscale, public-key enrollment and revocation, foreground-command supervision, and backup and restore instructions.
-- **Human-identity threat-model decision (with F2; decision before pilot)** (#459): Record whether a separate human-held secret or OS-mediated confirmation is required for `human` actor kind. F2 may ship with its documented limitation before that decision; the pilot may not rely on human-only acceptance until the decision is recorded.
-- **Fake in-memory team-server test harness (before F1 implementation)** (#460): Provide injectable transport and clock behavior so server and client tests exercise signatures, replay rejection, failures, and sync without starting a real network server, model CLI, or cmux session.
-- **Backup and restore drill runbook and rehearsal (part of F1 acceptance)** (#461): Document the consistent `node:sqlite` backup and restore procedure, then rehearse it and verify restored event and document-version ids before the pilot.
+- **Team skill and Maestro team MCP tools** (#457): Skill instructions for calling the current session's Slack MCP tools: read channel history since a Slack timestamp, post a message, and read thread replies and reactions. The skill tells the agent to call check-before-read before a history read and to call Slack only when that tool returns a claim. Maestro tools format and parse ledger and proposal posts, claim a sync, ingest raw Slack tool output into the F8 cache, and report connection status. The tools are read, propose, raise-question, check-before-read, ingest, and sync. There is no decide, accept, or reject tool for agents. This work unblocks F2, F3, F7, and F8.
+- **Slack setup guide** (#458): Extend `docs/setup.md` with how to install and authorize the Slack MCP for each runtime, how to create the maestro channel, how to commit the `team:` block, and notes on Slack rate limits, message length, and workspace retention. The guide locks the ledger message grammar and the accept and reject tokens. That lock is a precondition for starting F3 and F7 build work.
+- **Fake Slack MCP fixture harness** (#460): Recorded or fake channel history, reactions, threads, rate-limit errors, and auth errors, plus an injectable clock. Tests exercise sync claims, ingest, parse, and failure paths without calling real Slack, a model CLI, or cmux or herdr. Land this before implementation tests for F2, F3, F7, and F8.
 
 ## Out of scope
 
-- **Remote dispatch and shared model credentials:** Members keep their own agents and subscriptions; executing on another person's machine widens the trust boundary without solving context drift.
-- **Code or git synchronization through the server:** Existing git flow remains the code source of truth. The mirror is a read-only projection of accepted team docs.
-- **Live co-editing, automatic changeset merge, and partial-document patches:** A whole-document base-version check is sufficient to surface conflicts to humans in a first release.
-- **Hosted multi-tenant service, NAT traversal, and built-in TLS:** The first team runs one headless server behind operator-provided HTTPS. Setup instructions cover this deployment responsibility.
+**Amended (2026-12-16):** The Slack pivot keeps the original product limits that still apply, and adds the Slack-specific limits below.
+
+- **Remote dispatch and shared model credentials:** Members keep their own agents and subscriptions. Running work on another person's machine widens the trust boundary and does not fix context drift.
+- **Code or git synchronization through Slack:** Git remains the source of truth for code and for `.maestro/docs/team/`. Slack carries ledger messages and proposal threads.
+- **Live co-editing, automatic merge, and partial-document patches:** A whole-document base-blob check is enough to surface conflicts to humans in this release. Maestro opens a docs pull request and does not merge it.
 - **Owner routing, design duels, and a new web UI:** These do not advance the first shared-decision and human-review outcome enough to justify their scope.
-- **Unsolicited mid-session context refresh:** A new session loads the digest; an existing agent can explicitly refresh it. Continuous push delivery is deferred.
+- **Unsolicited mid-session context refresh:** A new session loads the cached digest. A running agent can refresh it through the team tool.
+- **Slack bot tokens, app tokens, or Maestro holding Slack credentials:** The member's Slack MCP is the only Slack access. Maestro stores no Slack secret.
+- **An MCP client inside Maestro:** Agents call the Slack MCP already configured for their runtime. Maestro adds no MCP client and no new dependency for this.
+- **Queued offline writes:** A failed propose, question, decision post, or review post stops with a clear error. Slack provides no request id that would make a hidden retry safe.
+- **Slack canvases as the design documents:** Accepted documents live in git under `.maestro/docs/team/`.
+- **A self-hosted team server:** The maestro channel and git replace it.
 
 ## Risks and open questions
 
-- **Human identity on a shared machine:** The v1 choice is one key per machine mapped to one accountable member, with `human` or `agent` actor kind, separate human CLI/skill review actions, and no agent MCP accept or decide tools. This prevents accidental agent approval through the supported interface but is not cryptographic proof of a human; an agent with arbitrary local shell and private-key access may forge a human request. Security design must decide whether a separate human-held secret or OS-mediated confirmation is required before the pilot. Until then, do not present human-only actions as a strong security boundary.
-- **Cross-runtime coverage:** Claude SessionStart is available now; Codex and OpenCode use Maestro's role prompt seam. Sessions launched outside Maestro and already-running sessions do not get automatic propagation. Confirm whether that coverage meets the pilot's actual workflow before claiming Outcome 1.
-- **MCP client placement:** HLD must choose whether team MCP tools live inside the existing loopback daemon and make outbound signed calls, or use a separate client module. Either placement must preserve the existing local daemon authorization boundary and the signed server-request contract.
-- **Server security and reachability:** Operators must provide HTTPS, protect the machine key and database backup, and secure the admin CLI. Key revocation takes effect on the next server request but cannot erase previously cached content. Document the threat model and setup before enrollment.
-- **Durability:** `node:sqlite` is the authoritative store, with append-only ledger events and retained document versions. F1 requires a consistent backup and restore drill. Backup frequency, retention, and recovery-time targets need an operator choice for the pilot; no automatic off-site backup is assumed.
-- **Digest size and staleness:** Token limits may omit an important active decision, and offline agents can act on stale content. The digest shows omissions and sync age; the pilot should record missed decisions and tune the budget from observed use.
-- **Document conflict load:** Whole-document changesets make concurrent edits visible but may require manual rebasing. Track stale proposals and time to resolution in the pilot before considering finer-grained merging.
+- **Forgeable human actions (accepted, #459 settled):** The Slack MCP is user-scoped and posts as the signed-in Slack user. An agent with Slack write tools could post a decision or an accept that the parser treats as human. Maestro's skill and team tools do not instruct or expose decide or accept. This is a documented, accepted limit, not a cryptographic proof of a human. Do not describe human-only actions as a strong security boundary.
+- **Edits, deletes, and workspace retention:** The ledger is Slack history. It is not an append-only log enforced by a server. Message edits, deletes, and the workspace retention policy can change what a later sync sees. The draft parser reports edits, treats in-range deletions as withdrawals, and reports a gap when older history is outside the returned window. Free-plan history limits make that gap likely. Confirm the draft rule before implementation locks it.
+- **Rate limits and plan tiers:** Check-before-read and `Retry-After` bound which session is told to read. Maestro cannot stop a Slack call the skill did not prevent. A workspace plan that hides or delays history can still leave a checkout stale past the five-minute outcome. The pilot should record rate-limit hits and history gaps.
+- **Propagation depends on agent sync:** The SessionStart command and the per-dispatch brief read the local cache. A decision reaches another member only after some agent in that checkout ingests a claimed Slack read. Sessions that never sync are outside outcome 1's success count and must be reported separately. Confirm that the pilot's real workflow starts sessions often enough to meet the five-minute target.
+- **Codex and OpenCode Slack MCP availability (open):** F5 injects the shared cache either way. If those runtimes cannot call the Slack MCP, only another session in the same checkout can refresh it. Confirm each pilot member's runtime setup before counting those sessions toward outcome 1.
+- **Message format stability (open):** The `maestro-team` lines, the accept reaction, and the reject reply are a draft until #458 locks them in `docs/setup.md`. F3 and F7 build work wait on that lock. A later change needs a parser that still reads messages already in the channel, or a one-time channel convention.
+- **Third-party workspace:** Decision text and full proposal documents sit in a Slack workspace the team does not host. Retention, export, admin access, residency, and confidentiality follow that workspace. Accepted documents also land in git. The team chooses the workspace with that exposure in mind.
+- **Digest size:** The shared budget can omit an active decision. The omitted-count marker makes the omission visible, and the read tool returns the full active set. The pilot should record omitted decisions and adjust the constant from observed use.
+- **Document conflict load:** Whole-document proposals make concurrent edits visible and can require a human to propose again after a stale base. Track stale proposals and time to a landed pull request in the pilot before considering smaller patches.
+
+## Revision history
+
+Append later revisions below this list. Do not rewrite these entries.
+
+- 2026-12-10: Approved original (self-hosted team server, per-machine Ed25519 keypairs); merged in PR #462 at 2107f51.
+- 2026-12-16: Slack pivot. Replaced the team server and keypair auth with the Slack MCP and a per-project maestro channel; ledger in Slack, design docs in git; dropped server, queued offline writes and the read-only mirror; settled #459. Removed sub-features: old F1 Team server and machine access (#446), old F9 Queued offline writes (#455), old F10 Read-only repository mirror (#456). Removed tasks: #459 settled, #461 obsolete. #458 and #460 stay, rewritten as the Slack setup guide and the fake Slack fixture. The Resilience epic (#444) is retired, and F8 moves to the Decisions epic.
