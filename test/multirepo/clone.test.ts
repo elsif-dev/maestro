@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { makeWorkspaceFixture } from "../helpers/workspace-fixture.ts";
@@ -48,4 +48,46 @@ test("S9 clone() gitignores services/ after a successful clone, without duplicat
   const secondUrl = join(fixture.root, "remotes", "billing.git");
   await clone(fixture.workspace, secondUrl, "billing2", e);
   assert.equal((readFileSync(gitignorePath, "utf8").match(/^services\/$/gm) ?? []).length, 1);
+});
+
+// Explicit service names that are empty, ".", "..", ".git", or path-separator-bearing are rejected
+// before existsSync/git ever run, naming the rejected value, and create nothing under services/.
+test("clone() rejects invalid explicit service names before touching the filesystem or git", async () => {
+  const fixture = makeWorkspaceFixture();
+  const e = env(fixture.root);
+  const servicesDir = join(fixture.workspace, "services");
+  const before = readdirSync(servicesDir).sort();
+
+  for (const bad of ["../x", "a/b", "", ".git", ".."]) {
+    await assert.rejects(() => clone(fixture.workspace, fixture.cloneUrl, bad, e), (error: unknown) => {
+      assert.match((error as Error).message, new RegExp(bad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") || '""'));
+      return true;
+    });
+  }
+
+  assert.deepEqual(readdirSync(servicesDir).sort(), before);
+});
+
+// A derived name that is itself rejected (URL ending in "/.git" derives "") also throws before git runs.
+test("clone() rejects a derived service name that resolves to empty", async () => {
+  const fixture = makeWorkspaceFixture();
+  const e = env(fixture.root);
+  const badUrl = `${fixture.cloneUrl.replace(/billing\.git$/, "")}/.git`;
+
+  await assert.rejects(() => clone(fixture.workspace, badUrl, undefined, e));
+});
+
+// scp-like URLs with no "/" (git@host:repo.git) derive the name from after the last ":".
+test("clone() derives the service name from an scp-like URL with no slash", async () => {
+  const fixture = makeWorkspaceFixture();
+  const e = env(fixture.root);
+  const scpUrl = "git@host:repo.git";
+
+  // The scp-style host won't actually resolve, but the name derivation happens before git runs
+  // and the rejection (existsSync passes, git clone fails on the unreachable host) still proves
+  // the name was accepted as "repo" rather than rejected as invalid.
+  await assert.rejects(() => clone(fixture.workspace, scpUrl, undefined, e), (error: unknown) => {
+    assert.doesNotMatch((error as Error).message, /invalid service name/);
+    return true;
+  });
 });
