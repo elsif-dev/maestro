@@ -123,6 +123,49 @@ Each registered worktree keeps its assigned `maestro` and `maestro-proxy` ports 
 
 A newer stamped build replaces a healthy host and replays the persisted registrations; older stamped and unstamped (`node src/cli/bin.ts`) callers reuse it. `maestro serve --restart-host` restarts an ownership-confirmed host, replays registrations and reports any that fail to rebind. `serve_tab: false` is deprecated and no longer disables serving: it only disabled the former tab, and there is no serve tab now. `maestro serve --foreground [<root>]` is also deprecated; it registers, prints the URL and exits instead of staying in a pane. (Checked in `src/serve/host.ts`, `src/serve/host-lifecycle.ts` and `src/cli/main.ts`.)
 
+### Multi-service workspaces
+
+A multi-service workspace is a `<name>-workspace` git checkout (the directory name must end with `-workspace`) with a `services/` directory. Each service is a git repo directly under `services/`; `maestro workspace detect` skips non-git children. The workspace's `.maestro/workspace.yml` records the confirmed service order and the shared docs home. `services/` is git-ignored in the workspace repo (added automatically by `clone` and `commit`).
+
+Run `/maestro:configure` against the workspace checkout. It detects services, proposes an order from package/OpenAPI dependency edges (cycles are reported, not guessed), asks you to confirm or edit the order, asks for a docs home, then for each unconfigured service asks whether to configure it now or exclude it. You can also add a service by cloning a URL or a local path into `services/`. On re-run, detect diffs against the existing `workspace.yml` and keeps the prior confirmed order and docs-home choice for unchanged services while reporting added, removed and unchanged entries.
+
+The docs home must be inside a git checkout. The default is `docs/` in the workspace main checkout. `validate-docs-home` checks a path without writing anything.
+
+`.maestro/workspace.yml` fields:
+
+- `services`: service paths relative to the workspace main checkout, in the confirmed order.
+- `docs_home`: the docs home path. It is stored relative to the workspace main checkout when it is inside that checkout (for example `docs/`), or absolute otherwise.
+- `stack_idle_timeout`: optional positive integer, carried over on re-detect when already present.
+- `controller_cap`: positive integer, default `5`, carried over on re-detect when already present.
+
+Example:
+
+```yaml
+services:
+  - services/api
+  - services/shared
+  - services/web
+docs_home: docs/
+controller_cap: 5
+```
+
+`maestro workspace commit --plan FILE` validates the workspace shape and docs home, writes `.maestro/workspace.yml`, and commits `workspace.yml` (and the workspace `.gitignore` when it changed) on the workspace repo's current branch. For each included service that is configured on disk (`.maestro/config.yml` exists), it writes `.maestro/workspace.link` containing one line: the workspace main checkout's absolute path. It also adds `.maestro/workspace.link` to that service's own `.gitignore` when missing, but it does not commit inside the service repo; the service owner commits that `.gitignore` change. Excluded or removed services do not get a link file, and a stale link is removed when a service is no longer confirmed.
+
+A repo without a `.maestro/workspace.link` file behaves exactly as before. Later multi-service features build on this layout.
+
+CLI:
+
+```sh
+maestro workspace detect [--json]
+maestro workspace clone <url> [--name NAME]
+maestro workspace validate-docs-home <path> [--json]
+maestro workspace commit --plan FILE [--json]
+```
+
+`detect` prints a plain report (or JSON). `clone` clones into `services/<name>` (the name defaults from the URL/path) and refuses an existing destination. `commit --plan FILE` reads a JSON `WorkspacePlan` with `services` entries `{ "path": "services/api", "include": true }`, `docsHome`, and optional `stackIdleTimeout`/`controllerCap`.
+
+The matching MCP tools are `workspace_detect`, `workspace_clone`, `workspace_validate_docs_home`, and `workspace_commit`. Each accepts an optional `cwd` (the workspace checkout; defaults to the server's cwd). `workspace_validate_docs_home` takes `path`; `workspace_clone` takes `url` and optional `name`; `workspace_commit` takes `plan`.
+
 ### Start a feature in its own worktree
 
 Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. The worktree is registered with the shared serve host, so its `serve` field is `{ url, port }` even with no mux, and no `serve` tab is opened. `serve_tab` in `.maestro/config.yml` is deprecated and no longer controls registration; see [Shared serve host](#shared-serve-host). Maestro appends a short section telling the controller to coordinate with parallel worktrees and their sessions. Pass `--report-to NAME` (or MCP `report_to`) to name the main session that should receive its completion report. The controller dispatches its workers from its worktree.
