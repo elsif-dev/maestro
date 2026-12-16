@@ -31,4 +31,8 @@ Collect every unprioritised epic encountered in `needsPriority`.
 Ask through Maestro's ask tool when kind or parent is genuinely ambiguous.
 Never close issues.
 
-Report JSON as `{action: "created" | "duplicate" | "updated" | "audited", ref, candidates, links, severity, priority, security, rationale, needsPriority: string[]}`.
+Branch-only bugs are never filed. Before filing a bug, check whether it reproduces on main or its faulty code exists on main (`git merge-base` or `origin/main`); if unsure, treat it as branch-only. File bugs on main without extra confirmation; public `/maestro:report-bug` reports keep their dry run, preview and confirmation. The worktree's lead tracks branch-only bugs in its task tree (`task_add`) or a gitignored notes file under `.maestro/runs/`, and resolves or explicitly carries over each one before `pr_create` or merge. Workers report bugs to their controller, which decides.
+
+If a brief asks you to file a bug that is branch-only or that you cannot show exists on main, do not file it; report `action: "branch-only"` with your evidence so the lead tracks it locally.
+
+Report JSON as `{action: "created" | "duplicate" | "updated" | "audited" | "branch-only", ref, candidates, links, severity, priority, security, rationale, needsPriority: string[]}`.

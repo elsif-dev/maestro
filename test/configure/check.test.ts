@@ -5,7 +5,7 @@ import { factsFor } from "../../src/configure/facts.ts";
 import { renderBlock } from "../../src/configure/render.ts";
 import { checkInstructions, resolveTarget } from "../../src/configure/check.ts";
 import { lint, LINT_RULES } from "../../src/configure/lint.ts";
-import { LEGACY_RULE_IDS, RULES } from "../../src/configure/manifest.ts";
+import { BRANCH_BUG_RULE, LEGACY_RULE_IDS, RULES } from "../../src/configure/manifest.ts";
 import type { Config } from "../../src/config/schema.ts";
 
 const cfg = { issue_tracker: { kind: "github" }, services: { web: 3000 }, multiplexer: "herdr", roles: { reviewer: {}, pm: {}, "ux-designer": {} }, workflow: { test_command: "npm test", signoff_url: "http://localhost" }, pr: {}, billing: {} } as unknown as Config;
@@ -15,13 +15,21 @@ const fixture = (name: string) => readFileSync(new URL(`../fixtures/configure/${
 test("render is deterministic and conditional", () => {
   const a = renderBlock(facts);
   assert.deepEqual(a, renderBlock(facts));
-  assert.equal(a.hash, "e7574b36");
+  assert.equal(a.hash, "38512933");
   assert.match(a.text, /maestro:begin v=0\.2\.0 h=[a-f0-9]{8} rules=/);
   assert.ok(a.ids.includes("ports"));
   assert.ok(a.ids.includes("finish"));
   const minimal = renderBlock(factsFor({ ...cfg, services: {}, issue_tracker: { kind: "none" } }, "0.2.0"));
-  assert.equal(minimal.hash, "b350fd17");
+  assert.equal(minimal.hash, "40400c72");
   assert.ok(!minimal.ids.includes("ports"));
+});
+
+test("branch-bugs rule is reported missing and rendered", () => {
+  const block = renderBlock(facts).text;
+  const withoutBranchBugs = block.replace("branch-bugs,", "");
+  const report = checkInstructions({ text: withoutBranchBugs, facts, file: "AGENTS.md" });
+  assert.ok(report.missing.some((r) => r.id === "branch-bugs" && r.title === "Branch-only bugs" && r.since === "0.2.0"));
+  assert.match(block, new RegExp(BRANCH_BUG_RULE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 });
 
 test("classification and proposed block", () => {
