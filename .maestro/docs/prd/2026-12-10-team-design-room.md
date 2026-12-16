@@ -1,5 +1,5 @@
 # Team design room
-**Status:** Draft
+**Status:** Approved
 
 ## Problem
 
