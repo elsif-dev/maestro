@@ -1,5 +1,5 @@
 # Architecture: Detect services and commit the workspace repo
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Detect services and commit the workspace repo (#486)
 **PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@f0bb62e
 **User-visible:** yes — a human runs `/maestro:configure` against a workspace repo and interactively confirms or edits the detected services, their order and the docs home via `AskUserQuestion` before anything is written; the walkthrough itself, not just its end state, is what this feature delivers.
