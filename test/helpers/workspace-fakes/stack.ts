@@ -55,6 +55,7 @@ export function createFakeLeaseGate(opts: { holder?: { pid: number; start: strin
   service: ReturnType<typeof createExplicitLeaseService>;
   clock: Clock;
   dbPath: string;
+  /** Ids of this owner's explicit leases in the `granted` state only; a queued lease is not held. */
   held(): number[];
 } {
   const root = tempDir("maestro-fake-lease-gate-");
