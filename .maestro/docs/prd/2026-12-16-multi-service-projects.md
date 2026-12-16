@@ -26,20 +26,20 @@ The smallest useful version is a dedicated workspace repo (`<x>-workspace`) whos
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Detect services and commit the workspace repo | Workspace | Teams; service owners | — | — |
-| F2 | Workspace-wide state store | Workspace | PRIME; project lead; service leads | F1 | — |
-| F3 | PRIME agent | Coordination | Teams; project lead | F2 | — |
-| F4 | Project start from the workspace | Project | Teams; project lead | F3 | — |
-| F5 | Pinned contract doc | Project | Project lead; service leads | F4 | — |
-| F6 | Workspace-wide controller admission queue | Runtime | PRIME; project lead; service leads | F2 | — |
-| F7 | Workspace-wide ports | Runtime | Service leads | F1, F2 | — |
-| F8 | Lead coordination | Project | PRIME; project lead; service leads | F2, F5 | — |
-| F9 | Per-service worktrees on a shared branch | Project | Project lead; service leads | F4, F5, F6, F7, F8 | — |
-| F10 | Providers-first ordered landing | Landing | Project lead; service leads | F5, F8, F9 | — |
-| F11 | Stack recipe detection | Runtime | Service owners; service leads | F1 | — |
-| F12 | Leased on-demand service stacks | Runtime | Service leads | F2, F7, F11 | — |
-| F13 | Workspace tracker epic | Tracking | Teams; service leads | F5 | — |
-| F14 | Project-aware kickoff and wrapup | Session | Teams; PRIME | F1, F3, F9 | — |
+| F1 | Detect services and commit the workspace repo | Workspace | Teams; service owners | — | #486 |
+| F2 | Workspace-wide state store | Workspace | PRIME; project lead; service leads | F1 | #487 |
+| F3 | PRIME agent | Coordination | Teams; project lead | F2 | #488 |
+| F4 | Project start from the workspace | Project | Teams; project lead | F3 | #489 |
+| F5 | Pinned contract doc | Project | Project lead; service leads | F4 | #490 |
+| F6 | Workspace-wide controller admission queue | Runtime | PRIME; project lead; service leads | F2 | #491 |
+| F7 | Workspace-wide ports | Runtime | Service leads | F1, F2 | #492 |
+| F8 | Lead coordination | Project | PRIME; project lead; service leads | F2, F5 | #493 |
+| F9 | Per-service worktrees on a shared branch | Project | Project lead; service leads | F4, F5, F6, F7, F8 | #494 |
+| F10 | Providers-first ordered landing | Landing | Project lead; service leads | F5, F8, F9 | #496 |
+| F11 | Stack recipe detection | Runtime | Service owners; service leads | F1 | #497 |
+| F12 | Leased on-demand service stacks | Runtime | Service leads | F2, F7, F11 | #498 |
+| F13 | Workspace tracker epic | Tracking | Teams; service leads | F5 | #499 |
+| F14 | Project-aware kickoff and wrapup | Session | Teams; PRIME | F1, F3, F9 | #500 |
 
 ### F1. Detect services and commit the workspace repo
 
