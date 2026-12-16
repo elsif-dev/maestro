@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
@@ -97,6 +97,11 @@ test("S17 maestro workspace detect prints a plain report and --json prints the D
 
   // An explicit, unambiguous no-cycle line, since this fixture has no cycle.
   assert.match(plain.stdout, /cycle[^\n]*\b(none|empty|no)\b/i);
+
+  // Fix-round: the plain report must also surface at least one dependency reason, naming the
+  // producing file/field, alongside the proposed order (mockup 01's "depends on ... (...)" style).
+  assert.match(plain.stdout, /depends on services\/api \([^)]*openapi[^)]*\.\.\/api\/openapi\.yaml[^)]*\)/);
+  assert.match(plain.stdout, /depends on services\/shared \([^)]*@acme\/shared[^)]*\)/);
 });
 
 // Fix-round addition: a brand-new *-workspace directory has no .maestro/config.yml at all when
@@ -108,4 +113,88 @@ test("S17b maestro workspace detect works against a workspace with no .maestro/c
   assert.equal(result.code, 0, result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.deepEqual(parsed.skipped, ["services/notes"]);
+});
+
+const NO_STACK_TRACE = /\n\s*at \S/;
+
+test("workspace validate-docs-home: ok for a git checkout, rejected (non-zero) for a non-git path", async () => {
+  const fixture = makeWorkspaceFixture();
+  const env = workspaceEnv(fixture);
+
+  const ok = await runCli(fixture.workspace, env, ["workspace", "validate-docs-home", fixture.workspace]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.match(ok.stdout, /\bok\b/);
+
+  const rejected = await runCli(fixture.workspace, env, ["workspace", "validate-docs-home", fixture.root]);
+  assert.notEqual(rejected.code, 0);
+  assert.match(rejected.stdout, /not inside a git checkout/i);
+  assert.doesNotMatch(rejected.stderr, NO_STACK_TRACE);
+});
+
+test("workspace validate-docs-home: a relative path resolves against io.cwd, matching the MCP tool", async () => {
+  const fixture = makeWorkspaceFixture();
+  const env = workspaceEnv(fixture);
+
+  const result = await runCli(fixture.workspace, env, ["workspace", "validate-docs-home", "docs"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /\bok\b/);
+});
+
+test("workspace clone <localpath> clones into services/<name> of the given workspace", async () => {
+  const fixture = makeWorkspaceFixture();
+  const env = workspaceEnv(fixture);
+
+  const result = await runCli(fixture.workspace, env, ["workspace", "clone", fixture.cloneUrl]);
+  assert.equal(result.code, 0, result.stderr);
+  const destination = join(fixture.workspace, "services", fixture.cloneName);
+  assert.match(result.stdout, new RegExp(destination.replace(/[/\\]/g, "[/\\\\]")));
+  assert.equal(existsSync(join(destination, ".git")), true);
+});
+
+test("workspace commit --plan FILE: invalid JSON is a clean error, no stack trace, no write", async () => {
+  const fixture = makeWorkspaceFixture();
+  const planFile = join(fixture.root, "plan.json");
+  writeFileSync(planFile, "{ not json");
+
+  const result = await runCli(fixture.workspace, workspaceEnv(fixture), ["workspace", "commit", "--plan", planFile]);
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /invalid --plan/);
+  assert.doesNotMatch(result.stderr, NO_STACK_TRACE);
+  assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
+});
+
+test("workspace commit --plan FILE: invalid plan shape is a clean error, no stack trace, no write", async () => {
+  const fixture = makeWorkspaceFixture();
+  const planFile = join(fixture.root, "plan.json");
+  writeFileSync(planFile, JSON.stringify({ services: [{ path: 1, include: "yes" }], docsHome: 5 }));
+
+  const result = await runCli(fixture.workspace, workspaceEnv(fixture), ["workspace", "commit", "--plan", planFile]);
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /invalid --plan/);
+  assert.doesNotMatch(result.stderr, NO_STACK_TRACE);
+  assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
+});
+
+test("workspace commit --plan FILE: a valid plan commits workspace.yml and prints the CommitResult summary", async () => {
+  const fixture = makeWorkspaceFixture();
+  const env = workspaceEnv(fixture);
+  const planFile = join(fixture.root, "plan.json");
+  writeFileSync(planFile, JSON.stringify({
+    services: [
+      { path: "services/api", include: true },
+      { path: "services/web", include: true },
+      { path: "services/shared", include: false },
+    ],
+    docsHome: "docs",
+  }));
+
+  const result = await runCli(fixture.workspace, env, ["workspace", "commit", "--plan", planFile]);
+  assert.equal(result.code, 0, result.stderr);
+  const workspaceYmlPath = join(fixture.workspace, ".maestro", "workspace.yml");
+  assert.equal(existsSync(workspaceYmlPath), true);
+  assert.match(result.stdout, new RegExp(workspaceYmlPath.replace(/[/\\]/g, "[/\\\\]")));
+  assert.match(result.stdout, /[0-9a-f]{40}/, "stdout must name the commit sha");
+  assert.match(result.stdout, /linked:.*services\/api/s);
+  assert.match(result.stdout, /linked:.*services\/web/s);
+  assert.match(result.stdout, /excluded:.*services\/shared \(declined\)/s);
 });

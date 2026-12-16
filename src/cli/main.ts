@@ -2,13 +2,17 @@
 import { execFileSync, spawn } from "node:child_process";
 import { constants as osConstants, homedir } from "node:os";
 import { appendFileSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
 import { findMainCheckout } from "../config/checkout.ts";
 import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.ts";
 import { loadConfig } from "../config/load.ts";
+import { detect } from "../multirepo/detect.ts";
+import { clone } from "../multirepo/clone.ts";
+import { commit, validateDocsHome } from "../multirepo/commit.ts";
+import { WorkspacePlanSchema } from "../multirepo/schema.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
 import { tune } from "../budget/tune.ts";
@@ -143,6 +147,28 @@ const QUESTIONS = 4;
 const TASKS = 5;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
+
+function renderWorkspaceDetect(cwd: string, result: ReturnType<typeof detect>): string {
+  const lines: string[] = ["services:"];
+  for (const service of result.services) lines.push(`  ${service.path}  ${service.configured ? "configured" : "unconfigured"}`);
+  lines.push("");
+  lines.push("skipped (not a git repository):");
+  for (const path of result.skipped) lines.push(`  ${path}`);
+  lines.push("");
+  lines.push("order:");
+  result.order.forEach((path, index) => {
+    lines.push(`  ${index + 1}. ${path}`);
+    for (const edge of result.edges) {
+      if (edge.from === path) lines.push(`     depends on ${edge.to} (${edge.reason})`);
+    }
+  });
+  lines.push("");
+  lines.push(result.cycle.length ? `cycle: ${result.cycle.join(", ")}` : "cycle: (none)");
+  lines.push("");
+  const docsHomeRel = relative(cwd, result.docsHome) || ".";
+  lines.push(`docs_home: ${docsHomeRel}/`);
+  return lines.join("\n") + "\n";
+}
 
 function renderGate(result: Awaited<ReturnType<typeof featureGate>>): string {
   if (result.action === "approved" && result.already_approved)
@@ -331,6 +357,55 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
     if (v.json) json(io, report);
     else io.stdout.write(`${report.file}: ${report.block}; ${report.missing.length} missing rules, ${report.removed.length} removed rules, ${report.conflicts.length} conflicts\n`);
     return OK;
+  }
+
+  if (cmd === "workspace") {
+    const sub = pos[0];
+    if (sub === "detect") {
+      if (pos.length !== 1) throw new UsageError("usage: maestro workspace detect [--json]");
+      const result = detect(io.cwd);
+      if (v.json === true) { json(io, result); return OK; }
+      io.stdout.write(renderWorkspaceDetect(io.cwd, result));
+      return OK;
+    }
+    if (sub === "clone") {
+      if (pos.length !== 2) throw new UsageError("usage: maestro workspace clone <url> [--name NAME]");
+      const result = await clone(io.cwd, pos[1]!, v.name as string | undefined, io.env);
+      if (v.json === true) json(io, result); else io.stdout.write(`${result.path}\n`);
+      return OK;
+    }
+    if (sub === "validate-docs-home") {
+      if (pos.length !== 2) throw new UsageError("usage: maestro workspace validate-docs-home <path> [--json]");
+      const result = validateDocsHome(resolve(io.cwd, pos[1]!));
+      if (v.json === true) json(io, result);
+      else io.stdout.write(result.ok ? "ok\n" : `rejected: ${result.reason}\n`);
+      return result.ok ? OK : ERROR;
+    }
+    if (sub === "commit") {
+      if (pos.length !== 1 || typeof v.plan !== "string") throw new UsageError("usage: maestro workspace commit --plan FILE [--json]");
+      let planRaw: unknown;
+      try {
+        planRaw = JSON.parse(readFileSync(resolve(io.cwd, v.plan), "utf8"));
+      } catch (error) {
+        io.stderr.write(`maestro: invalid --plan ${v.plan}: ${error instanceof Error ? error.message : String(error)}\n`);
+        return ERROR;
+      }
+      const parsedPlan = WorkspacePlanSchema.safeParse(planRaw);
+      if (!parsedPlan.success) {
+        const detail = parsedPlan.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+        io.stderr.write(`maestro: invalid --plan ${v.plan}: ${detail}\n`);
+        return ERROR;
+      }
+      const result = commit(io.cwd, parsedPlan.data, io.env);
+      if (v.json === true) json(io, result);
+      else {
+        io.stdout.write(`committed ${result.workspaceYmlPath} (${result.commitSha})\n`);
+        io.stdout.write(`linked: ${result.linked.join(", ") || "(none)"}\n`);
+        io.stdout.write(`excluded: ${result.excluded.map(e => `${e.path} (${e.reason})`).join(", ") || "(none)"}\n`);
+      }
+      return OK;
+    }
+    throw new UsageError("usage: maestro workspace detect [--json] | clone <url> [--name NAME] | validate-docs-home <path> [--json] | commit --plan FILE [--json]");
   }
 
   const cwd = typeof v.cwd === "string" ? resolve(io.cwd, v.cwd) : io.cwd;

@@ -21,6 +21,10 @@ export const USAGE = `usage: maestro <command> [options]
   inbox [--run R] [--all]
   answer <id> (--text T | --file F)
   send <run> --kind note|fix-request|stop (--text T | --file F)
+  workspace detect [--json]
+  workspace clone <url> [--name NAME]
+  workspace validate-docs-home <path> [--json]
+  workspace commit --plan FILE [--json]
   issue detect|setup
   issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--priority N] [--label L]... [--parent R] [--blocked-by R]...
   issue get REF
@@ -110,6 +114,7 @@ const SPECS: Record<string, Spec> = {
   config: {},
   configure: { json: { type: "boolean" }, hook: { type: "boolean" } },
   mcp: { worker: { type: "boolean" }, restart: { type: "boolean" } },
+  workspace: { json: { type: "boolean" }, name: { type: "string" }, plan: { type: "string" } },
   inbox: { run: { type: "string" }, all: { type: "boolean" } },
   answer: { text: { type: "string" }, file: { type: "string" } },
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
