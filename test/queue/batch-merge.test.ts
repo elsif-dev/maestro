@@ -1430,8 +1430,14 @@ test("T505 S9 case 1: a solo (claimedMemberCount===1) batch's lone auto_merge fa
 test("T505 S9 case 2: an open multi-member batch bounces the head with the auto_merge-specific reason and rebases survivors", async t => {
   const x = fixture(t, 3, "green");
   scriptAutoMergeRefusal(x, 0);
-  // the survivors re-test cleanly on the new base once the head is removed
-  scriptDerivedApplies(x);
+  // The removal restack (finishRestack/applySurvivors) applies only the 2 survivors, not the
+  // bounced head, so script exactly those 2 applies — each returning that survivor's own
+  // original tree — rather than scriptDerivedApplies' one-per-original-member queue, which would
+  // misalign by one slot (the fake stack's apply() is a FIFO queue consumed by call order, not by
+  // entry identity).
+  for (const survivor of x.entries.slice(1)) {
+    x.f.scriptStack({ apply: { class: "clean", paths: [], tree: x.trees[x.entries.indexOf(survivor)]!.expected_tree } });
+  }
   const result = await run(x);
   assert.notDeepEqual(result, { kind: "stop", reason: "awaiting_human_merge" },
     "a real multi-member batch must never produce awaiting_human_merge");

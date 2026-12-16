@@ -2124,17 +2124,54 @@ test("T505 S9 case 3: queueDriverConclude reaches cleared twice in a row for a s
   const p = makeProject();
   t.after(() => p.store.close());
   const ctx = p.ctx();
-  p.store.mergeQueue.insert({ pr: 9301, branch: "b9301", worktree: ctx.cfg.mainCheckout, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as never, updated_at: 1 });
-  p.store.mergeQueue.insert({ pr: 9302, branch: "b9302", worktree: ctx.cfg.mainCheckout, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
-  p.store.mergeQueue.setLock({ driver_id: "driver-9301", generation: 1, run_id: "run-9301", state: "running", heartbeat_at: ctx.now() });
 
-  const first = await queueDriverConclude(ctx, { driverId: "driver-9301", generation: 1, runId: "run-9301" });
+  // A real driver generation: a claimedMemberCount===1 batch, qa_class set and expected trees
+  // complete, whose sole member already sits in awaiting_human_merge. Without the bisectReady
+  // guard this would look bisect-ready (qa_class set, no settled survivor) and take the batch
+  // over; dispatch/resolve below throw if anything beyond the ordinary merge-queue role dispatch
+  // ever runs, so a spurious takeover fails the test loudly instead of silently passing.
+  const awaiting = p.store.mergeQueue.insert({ pr: 9301, branch: "b9301", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as never, updated_at: 1 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [awaiting.id], at: 2 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: awaiting.id, expected_tree: "t9301" }], 3), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: "t9301", qa_run_id: "qa-9301", updated_at: 4 }), true);
+  p.store.mergeQueue.setLock({ driver_id: "driver-9301", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+
+  const dispatchedRoles: string[] = [];
+  const resolveCalls: unknown[][] = [];
+  await runQueueDriver(ctx, { driverId: "driver-9301" }, {
+    dispatch: async (_inner: unknown, options: { role: string }) => {
+      dispatchedRoles.push(options.role);
+      if (options.role === "merge-queue" && dispatchedRoles.length === 1) return { run_id: "run-9301" };
+      throw new Error("T505: only the ordinary merge-queue role dispatch may run; a second/bisect dispatch means bisectReady wrongly admitted the awaiting entry");
+    },
+    wait: async () => ({ reports: [{ run_id: "run-9301", status: "done", role: "merge-queue", result: "ok" }], pending: [], questions: [], tasks: [] } as never),
+    resolve: async (...args: unknown[]) => { resolveCalls.push(args); throw new Error("T505: resolve must never run for a solo awaiting_human_merge batch"); },
+    stop: async () => ({ stopped: [], unknown: [], already_ended: [], alive: [] }),
+    out: () => {}, sleep: async () => {},
+  } as never);
+  assert.deepEqual(dispatchedRoles, ["merge-queue"], "only the ordinary merge-queue role dispatch may run; no bisect/takeover dispatch");
+  assert.equal(resolveCalls.length, 0, "bisectReady must keep the awaiting entry out of resolve/takeover");
+  assert.equal(p.store.mergeQueue.get(awaiting.id)?.state, "awaiting_human_merge", "only a human merge (promoteIfMerged) may move this entry, never the drain itself");
+  const lockAfterGeneration = p.store.mergeQueue.lock();
+  assert.equal(lockAfterGeneration?.stalled_reason, undefined, "a full generation over a solo unmerged awaiting entry must clear, never stall");
+
+  // The same guarantee holds directly through queueDriverConclude, twice in a row, including once
+  // a second row sits queued behind the still-unmerged awaiting head.
+  p.store.mergeQueue.insert({ pr: 9302, branch: "b9302", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
+  p.store.mergeQueue.setLock({ driver_id: "driver-9301b", generation: lockAfterGeneration!.generation!, run_id: "run-9301b", state: "running", heartbeat_at: ctx.now() });
+  const first = await queueDriverConclude(ctx, { driverId: "driver-9301b", generation: lockAfterGeneration!.generation!, runId: "run-9301b" });
   assert.deepEqual(first, { action: "cleared" }, "a queued row blocked only behind an awaiting_human_merge head must not keep the driver running");
   const lockAfterFirst = p.store.mergeQueue.lock();
   assert.equal(lockAfterFirst?.stalled_reason, undefined, "concluding past an awaiting entry must never write a stalled_reason");
 
-  p.store.mergeQueue.setLock({ driver_id: "driver-9301b", generation: lockAfterFirst!.generation!, run_id: "run-9301b", state: "running", heartbeat_at: ctx.now() });
-  const second = await queueDriverConclude(ctx, { driverId: "driver-9301b", generation: lockAfterFirst!.generation!, runId: "run-9301b" });
+  p.store.mergeQueue.setLock({ driver_id: "driver-9301c", generation: lockAfterFirst!.generation!, run_id: "run-9301c", state: "running", heartbeat_at: ctx.now() });
+  const second = await queueDriverConclude(ctx, { driverId: "driver-9301c", generation: lockAfterFirst!.generation!, runId: "run-9301c" });
   assert.deepEqual(second, { action: "cleared" }, "a second generation with the same unmerged awaiting entry must also clear, not stall");
   assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined);
+});
+
+test("I5: the driver's own merge boundary prMerge call never sets userRequested", () => {
+  const driver = readFileSync(new URL("../../src/queue/driver.ts", import.meta.url), "utf8");
+  assert.match(driver, /prMerge:\s*member\s*=>\s*prMerge\(ctx,\s*\{\s*cwd:\s*member\.worktree\s*\}\)/,
+    "the driver's own merge boundary must call prMerge with no userRequested; only a human's own pr_merge call may set it");
 });

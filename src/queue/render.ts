@@ -42,7 +42,8 @@ function statusEntryLine(entry: StatusEntry): string {
 }
 
 export function renderQueueStatus(out: QueueStatus): string {
-  const lines = [`driver: ${out.driver.state}${out.driver.reason ? ` (${redactQueueLine(out.driver.reason)})` : ""}${"next_step" in out.driver && out.driver.next_step ? `; ${redactQueueLine(out.driver.next_step)}` : ""}`];
+  const driverReason = "reason" in out.driver ? out.driver.reason : undefined;
+  const lines = [`driver: ${out.driver.state}${driverReason ? ` (${redactQueueLine(driverReason)})` : ""}${"next_step" in out.driver && out.driver.next_step ? `; ${redactQueueLine(out.driver.next_step)}` : ""}`];
   lines.push(...out.entries.map(statusEntryLine));
   if (out.entries.some(entry => entry.batch_activity === "restacked on external main tree; new QA required")) {
     lines.push("No member was bounced. No further merge until the new batch QA is green.");

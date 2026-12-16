@@ -15,6 +15,7 @@ import { batchAttemptFingerprint } from "../../src/queue/retest-dispatch.ts";
 import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueStop, queueUpdate } from "../../src/queue/ops.ts";
 import * as queueOps from "../../src/queue/ops.ts";
 import type { StackBoundary } from "../../src/queue/boundaries.ts";
+import type { Multiplexer } from "../../src/mux/mux.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
@@ -1851,12 +1852,29 @@ test("T505 S9 case 4: promoteIfMerged transitions to merged, closes the batch, a
   seedPr(f, 9, "b9");
   f.fake.set({ pulls: (f.fake.state().pulls ?? []).map(p => p.number === 9 ? { ...p, state: "closed", merged: true, mergeSha: "merge-sha-9" } : p) });
 
+  // promoteIfMerged re-kicks ensureQueueDriver(ctx) with no deps injection seam, so to observe a
+  // real (non-"manual") claim we swap in a minimal "herdr"-named mux: ensureQueueDriver only skips
+  // its own real spawnDriver for a resolved workspace under mux name "herdr" (driver.ts), and this
+  // fake never spawns a process, it just hands back an opaque pane ref.
+  let hostCalls = 0;
+  const fakeMux: Multiplexer = {
+    name: "herdr",
+    capabilities: new Set(),
+    async host() { hostCalls++; return { fake_pane: true }; },
+    async alive() { return true; },
+    async close() { return "closed" as const; },
+    async label() {},
+    async findWorkspaceForCwd() { return { session: null, workspace: "fake-ws" }; },
+  };
+  f.ctx.mux = fakeMux;
+
   const promoteIfMerged = (queueOps as unknown as { promoteIfMerged?: (ctx: typeof f.ctx, entry: QueueEntry) => Promise<QueueEntry> }).promoteIfMerged;
   assert.equal(typeof promoteIfMerged, "function", "T505 promoteIfMerged is not implemented");
   const promoted = await promoteIfMerged!(f.ctx, f.p.store.mergeQueue.get(awaiting.id)!);
   assert.equal(promoted.state, "merged");
   assert.equal(promoted.merge_sha, "merge-sha-9");
   assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id }), undefined, "the entry's batch must be closed via closeTerminal once it promotes");
+  assert.equal(hostCalls, 1, "ensureQueueDriver must actually re-kick (host a driver), not take the manual/no-op branch");
   const lock = f.p.store.mergeQueue.lock();
   assert.ok(lock && lock.state !== undefined && !("stalled_reason" in lock && lock.stalled_reason), "the driver must be re-kicked, not refused by a stale stalled_reason");
   assert.equal(f.p.store.mergeQueue.get(blocked.id)?.state, "queued", "the blocked entry itself is not claimed by promoteIfMerged directly");

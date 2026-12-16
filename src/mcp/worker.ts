@@ -25,6 +25,7 @@ import { prMerge } from "../pr/merge.ts";
 import { classifyReviewerResult, reviewerVerdict } from "../pr/gates.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
+import { transition } from "../queue/queue.ts";
 import { batchSetupNeeded } from "../queue/batch-qa.ts";
 import { combinedDiffPaths, stackTipTree } from "../queue/combined-diff.ts";
 import { canonicalPath } from "../queue/stack.ts";
@@ -886,7 +887,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       const outcome = await mergeBatch(batch, boundaries);
       const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id }) ?? { ...batch, state: "closed" };
       const members = batch.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => entry !== undefined);
-      const incident = outcome.kind === "stop" && outcome.reason !== "uncertain_merge"
+      const incident = outcome.kind === "stop" && outcome.reason !== "uncertain_merge" && outcome.reason !== "awaiting_human_merge"
         ? ctx.store.mergeQueue.batches.latestUnresolvedIncident() : undefined;
       return { ...outcome, batch: current, members,
         ...(incident?.batchId === batch.id ? { incident: {
@@ -899,7 +900,14 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     }
     const entry = claimedEntry(ctx, run);
     entryCwd(entry, a.cwd);
-    return prMerge(ctx, { cwd: entry.worktree, dryRun: a.dry_run });
+    if (a.dry_run || entry.state !== "merging") return prMerge(ctx, { cwd: entry.worktree, dryRun: a.dry_run });
+    const result = await prMerge(ctx, { cwd: entry.worktree, dryRun: a.dry_run });
+    const failed = result.gates.filter(g => !g.ok);
+    if (failed.length === 1 && failed[0]!.name === "auto_merge") {
+      transition(ctx.store, ctx.now(), entry.pr, "awaiting_human_merge");
+      return { ...result, next_step: `ready for human merge; wait with pr_watch {until: "merged"}` };
+    }
+    return result;
   }));
 }
 

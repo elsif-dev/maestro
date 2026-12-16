@@ -382,6 +382,16 @@ test("T505: the worker pr_merge tool's schema never grows a user_requested field
   } finally { await c.close(); }
 });
 
+test("I5: the worker's own pr_merge calls (batch boundary and solo path) never set userRequested", () => {
+  const worker = readFileSync(new URL("../../src/mcp/worker.ts", import.meta.url), "utf8");
+  assert.match(worker, /prMerge:\s*member\s*=>\s*prMerge\(ctx,\s*\{\s*cwd:\s*member\.worktree\s*\}\)/,
+    "the batch merge boundary's prMerge callback must never set userRequested");
+  const soloBranch = worker.slice(worker.lastIndexOf("const entry = claimedEntry(ctx, run);"));
+  const soloCalls = [...soloBranch.matchAll(/prMerge\(ctx,\s*\{[^}]*\}\)/g)];
+  assert.ok(soloCalls.length > 0, "expected at least one solo prMerge(ctx, {...}) call");
+  for (const call of soloCalls) assert.doesNotMatch(call[0], /userRequested/, `solo pr_merge call must never set userRequested: ${call[0]}`);
+});
+
 test("S9 case 5: a dry run never transitions a merging entry; only the real merge attempt does", async t => {
   const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
   t.after(() => p.store.close());

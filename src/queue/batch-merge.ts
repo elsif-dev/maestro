@@ -356,6 +356,14 @@ async function mergeMembers(
     }
     if (failed.some(gate => gate.error?.op === "read")) return { kind: "handoff", reason: "read_error" };
     if (!result.merged) {
+      if (failed.length === 1 && failed[0]!.name === "auto_merge") {
+        if (store.mergeQueue.batches.claimedMemberCount(batch.id) === 1) {
+          transition(store, clock.now(), entry.pr, "awaiting_human_merge");
+          return { kind: "stop", reason: "awaiting_human_merge" };
+        }
+        return removalHandoff(batch, entry.id, { kind: "bounced",
+          reason: "auto_merge was disabled while this batch was open; re-enqueue to integrate solo" }, deps, "gate_refused");
+      }
       const reason = failed.map(gate => `${gate.name}: ${gate.detail}`).join("; ") || "pr_merge refused";
       return removalHandoff(batch, entry.id, { kind: "bounced", reason }, deps, "gate_refused");
     }
