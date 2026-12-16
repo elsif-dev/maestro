@@ -7,6 +7,10 @@ description: Use when a controller's PR is green and it may merge it itself, onl
 
 Call `pr_merge` (CLI: `maestro pr merge`) for the worktree's PR. The tool evaluates every gate and merges only when they all pass. Never judge, argue with or work around a gate.
 
+Branch-only bugs are never filed. Before filing a bug, check whether it reproduces on main or its faulty code exists on main (`git merge-base` or `origin/main`); if unsure, treat it as branch-only. File bugs on main without extra confirmation; public `/maestro:report-bug` reports keep their dry run, preview and confirmation. The worktree's lead tracks branch-only bugs in its task tree (`task_add`) or a gitignored notes file under `.maestro/runs/`, and resolves or explicitly carries over each one before `pr_create` or merge. Workers report bugs to their controller, which decides.
+
+Before calling `pr_merge` or `merge_queue_enqueue`, list every open branch-only bug (task tree / `.maestro/runs/` notes). Each must be resolved or carried over, meaning recorded in the PR body under a "Carried-over branch bugs" heading with the user's agreement (see `maestro:pull-request`). If any is not, fix it or ask the user.
+
 ## Prefer the queue
 
 When `merge_queue_status` shows other entries, or this branch does not contain `origin/main`, call `merge_queue_enqueue` instead of `pr_merge`. Call `pr_merge` directly only when the branch contains `origin/main` and the queue is empty.

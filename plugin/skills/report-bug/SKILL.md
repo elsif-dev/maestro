@@ -15,6 +15,12 @@ Do not report failures in the project's code or tests, poor work by a dispatched
 
 When unsure, reproduce once with the smallest call that shows the problem. If it still fails with input valid under the docs, treat it as a Maestro bug.
 
+## Branch-only or main?
+
+Branch-only bugs are never filed. Before filing a bug, check whether it reproduces on main or its faulty code exists on main (`git merge-base` or `origin/main`); if unsure, treat it as branch-only. File bugs on main without extra confirmation; public `/maestro:report-bug` reports keep their dry run, preview and confirmation. The worktree's lead tracks branch-only bugs in its task tree (`task_add`) or a gitignored notes file under `.maestro/runs/`, and resolves or explicitly carries over each one before `pr_create` or merge. Workers report bugs to their controller, which decides.
+
+If the bug is branch-only, do not file it; tell the user and hand it to the worktree lead's local tracker instead. Bugs on main follow the existing steps unchanged (the dry run/confirm gates stay).
+
 ## Gather the report
 
 1. Call `bug_report_context { runs?: string[] }`, passing the IDs of involved runs. CLI: `maestro bug-report context [--run ID]...`. It returns redacted Maestro version and SHA, plugin version, Node, OS, runtime CLI versions, multiplexer, and run log tails.

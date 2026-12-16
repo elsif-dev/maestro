@@ -48,7 +48,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d
 ```
 
-<!-- maestro:begin v=0.2.0 h=2cd40a0e rules=worktrees,mcp-over-bash,dispatch,routing,model-rotation,tune,roles,testing,workflow,finish,tracker,task-tree,report-bug,multiplexer (managed by /maestro:configure; edits inside are replaced) -->
+<!-- maestro:begin v=0.2.0 h=e95dd9e5 rules=worktrees,mcp-over-bash,dispatch,routing,model-rotation,tune,roles,testing,workflow,finish,tracker,task-tree,report-bug,branch-bugs,multiplexer (managed by /maestro:configure; edits inside are replaced) -->
 ## Working with Maestro
 
 ### Worktrees
@@ -102,6 +102,10 @@ For multi-step work, use `task_tree_create`, `task_add` and `task_update`.
 ### Maestro bugs
 
 Report bugs in Maestro itself with `/maestro:report-bug` instead of the project tracker.
+
+### Branch-only bugs
+
+Branch-only bugs are never filed. Before filing a bug, check whether it reproduces on main or its faulty code exists on main (`git merge-base` or `origin/main`); if unsure, treat it as branch-only. File bugs on main without extra confirmation; public `/maestro:report-bug` reports keep their dry run, preview and confirmation. The worktree's lead tracks branch-only bugs in its task tree (`task_add`) or a gitignored notes file under `.maestro/runs/`, and resolves or explicitly carries over each one before `pr_create` or merge. Workers report bugs to their controller, which decides.
 
 ### Multiplexer
 

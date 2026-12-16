@@ -10,6 +10,15 @@ Maestro tools only.
 
 ## Create
 
+Branch-only bugs are never filed. Before filing a bug, check whether it reproduces on main or its faulty code exists on main (`git merge-base` or `origin/main`); if unsure, treat it as branch-only. File bugs on main without extra confirmation; public `/maestro:report-bug` reports keep their dry run, preview and confirmation. The worktree's lead tracks branch-only bugs in its task tree (`task_add`) or a gitignored notes file under `.maestro/runs/`, and resolves or explicitly carries over each one before `pr_create` or merge. Workers report bugs to their controller, which decides.
+
+Before calling `pr_create`, list open branch-only bugs (task tree /
+`.maestro/runs/` notes). If any are open and not explicitly carried over
+(carried over = recorded in the PR body under a "Carried-over branch bugs"
+heading with the user's agreement), do not call `pr_create`; fix them first
+or end needs input. When an existing PR's body must gain or change that
+heading, pass `replace: true`, since reuse keeps the old body.
+
 Write a title and body from the branch's commits and the spec it implements,
 then call `pr_create {title, body, base?, draft?, replace?, closes?}`. Reuse
 keeps the PR body; pass `closes: false` for one of several PRs for the same
@@ -59,8 +68,9 @@ For each failed check:
   log shows infrastructure trouble (lost runner, network, timeout) →
   `pr_rerun {check}` once, then `pr_watch` again. If `pr_rerun` refuses
   (`rerun cap reached for <check>`), treat the check as not ours. A flake
-  that passes on rerun is filed with `issue_create` (kind `bug`, label
-  `flaky`).
+  that passes on rerun and reproduces on main, or whose faulty code exists
+  on main, is filed with `issue_create` (kind `bug`, label `flaky`); any
+  other flake is branch-only and goes in the lead's local tracker.
 - A check pending past `pr.stuck_s` (for example, a lost runner) can be recovered with `pr_rerun {check}`; it cancels, waits, and reruns. If GitHub refuses or the run is still cancelling, retry later.
 - **Ours**: the failing lines trace to the diff → fix round. Exception: a
   check that already used its rerun and fails again is not ours, even if
