@@ -1,5 +1,5 @@
 # QA Plan: Config feature toggles: disable the merge queue and/or auto-merge
-**Status:** Draft
+**Status:** Approved
 **Task:** T505 Config feature toggles: disable the merge queue and/or auto-merge (#505)
 **PRD:** GitHub issue elsif-dev/maestro#505@c7d3607
 
