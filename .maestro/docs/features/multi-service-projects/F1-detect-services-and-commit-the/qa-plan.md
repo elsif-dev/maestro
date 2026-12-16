@@ -1,5 +1,5 @@
 # QA Plan: Detect services and commit the workspace repo
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Detect services and commit the workspace repo (#486)
 **PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@f0bb62e
 
