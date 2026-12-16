@@ -1,5 +1,5 @@
 # Plan: Config feature toggles: disable the merge queue and/or auto-merge
-**Status:** Draft
+**Status:** Approved
 **Task:** T505 Config feature toggles: disable the merge queue and/or auto-merge (#505)
 **QA Plan:** .maestro/docs/features/tasks/T505-config-feature-toggles-disable-the/qa-plan.md@eae7afa
 
