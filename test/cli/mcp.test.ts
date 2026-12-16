@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type FeatureAudit, RUN_ORDER, RUNS, auditWorld, expectedBeta, expectedComplete, seedBeta, seedComplete, seedCorrupt, seedRuns } from "../helpers/audit-fixture.ts";
-import { commitInit, fixture, makeProject } from "../helpers/project.ts";
+import { commitInit, CONFIG, fixture, makeProject } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { featureStage } from "../../src/feature/surface.ts";
+import { writePr } from "../../src/pr/state.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const MCP_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
@@ -368,4 +369,32 @@ test("F6 audit store failure: MCP feature_stage surfaces the audit store error",
     assert.equal(failed, true, blob);
     assert.equal(blob.includes("feature_key"), false, "a store failure must not return a partial audit");
   } finally { await client.close(); world.close(); }
+});
+
+test("S7/S8: the controller pr_merge tool exposes user_requested and passes it to the auto_merge gate", async () => {
+  const p = makeProject(CONFIG + "features: {auto_merge: false}\nissue_tracker: {kind: github, repo: o/r}\n");
+  const head = commitInit(p.root);
+  const tree = execFileSync("git", ["-C", p.root, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+  const fake = fakeGh(join(p.root, "ghbin"), { pulls: [{ number: 1, head: "main", base: "main", title: "test", body: "", state: "open", merged: false, sha: head }] });
+  const env = p.ctx().env;
+  env.PATH = `${dirname(fake.bin)}:${env.PATH}`;
+  writePr(p.store, p.root, { number: 1, url: "https://github.com/o/r/pull/1", branch: "main", base: head, rounds: 0, reruns: {} });
+  p.store.insertRun({ id: "review", role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: p.root, cwd: p.root, timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: 1, report: { result: "verdict: approve" } });
+  p.store.insertAttempt({ run_id: "review", n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", tree, ended_at: 1 });
+  const client = mcpClient(p, env);
+  try {
+    await client.init();
+    const list = await client.req("tools/list", {});
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "pr_merge");
+    assert.ok(tool, "pr_merge tool must be registered");
+    assert.ok(tool.inputSchema.properties.user_requested, "pr_merge must expose user_requested");
+
+    const refused = await client.call("pr_merge", { cwd: p.root });
+    assert.equal(refused.result.structuredContent.merged, false, JSON.stringify(refused));
+    assert.equal(refused.result.structuredContent.gates.find((g: { name: string }) => g.name === "auto_merge")?.ok, false);
+
+    const allowed = await client.call("pr_merge", { cwd: p.root, user_requested: true });
+    assert.equal(allowed.result.structuredContent.gates.find((g: { name: string }) => g.name === "auto_merge")?.ok, true, JSON.stringify(allowed));
+    assert.equal(allowed.result.structuredContent.merged, true, JSON.stringify(allowed));
+  } finally { await client.close(); p.store.close(); }
 });
