@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -43,7 +43,11 @@ test("S18 workspace_* MCP tools are registered and return DetectResult/CommitRes
   const fixture = makeWorkspaceFixture();
   assert.equal(existsSync(join(fixture.workspace, ".maestro", "config.yml")), false, "the target workspace has no config.yml of its own");
 
-  const c = new Client(server.root, server.ctx().env);
+  // workspace_commit passes the server's own ctx.env straight through to git (no Maestro-authored
+  // fallback identity — that would misattribute a real user's commit); give the spawned server a
+  // committer identity the same way test/worktree/worktree.test.ts's repo() helper does.
+  const env = { ...server.ctx().env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const c = new Client(server.root, env);
   try {
     await c.init();
     const listed = await c.req("tools/list", {});
@@ -77,6 +81,57 @@ test("S18 workspace_* MCP tools are registered and return DetectResult/CommitRes
     const cloned = await c.call("workspace_clone", { cwd: fixture.workspace, url: fixture.cloneUrl });
     assert.equal(cloned.result.isError, undefined, JSON.stringify(cloned));
     assert.equal(cloned.result.structuredContent.path, join(fixture.workspace, "services", "billing"));
+  } finally {
+    await c.close();
+  }
+});
+
+// Fix-round: a Claude session started directly in a fresh *-workspace directory has no
+// .maestro/config.yml of its own at the MCP server's own cwd either, so getCtx() throws
+// ConfigError for every tool call — exactly like the existing "serves bug-report tools without
+// config" test (test/cli/mcp.test.ts). workspace_clone/workspace_commit must still work by
+// falling back to the server's raw, config-independent environment (the same `bugEnv` pathway
+// bug_report_* already uses), not getCtx().env.
+test("workspace_detect and workspace_commit work when the server's own cwd has no .maestro/config.yml", async () => {
+  const server = makeProject();
+  const fixture = makeWorkspaceFixture();
+  const env = { ...server.ctx().env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  rmSync(join(server.root, ".maestro", "config.yml"));
+  const c = new Client(server.root, env);
+  try {
+    await c.init();
+    const detected = await c.call("workspace_detect", { cwd: fixture.workspace });
+    assert.equal(detected.result.isError, undefined, JSON.stringify(detected));
+    assert.deepEqual(detected.result.structuredContent.skipped, ["services/notes"]);
+
+    const committed = await c.call("workspace_commit", {
+      cwd: fixture.workspace,
+      plan: { services: [{ path: "services/api", include: true }], docsHome: join(fixture.workspace, "docs") },
+    });
+    assert.equal(committed.result.isError, undefined, JSON.stringify(committed));
+    assert.ok(committed.result.structuredContent.commitSha);
+    assert.ok(committed.result.structuredContent.linked.includes("services/api"));
+  } finally {
+    await c.close();
+  }
+});
+
+// Fix-round: workspace_validate_docs_home must resolve a relative `path` against the explicit
+// `cwd` argument it was given, not the MCP server's own cwd/process.cwd(). Root the server at a
+// plain, non-git temp directory so the two bases disagree on whether the same relative path is
+// a valid docs home at all.
+test("workspace_validate_docs_home resolves a relative path against the given cwd, not the server's own", async () => {
+  const bareRoot = tempDir("maestro-non-git-root-");
+  const fixture = makeWorkspaceFixture();
+  const server = makeProject();
+  const c = new Client(bareRoot, server.ctx().env);
+  try {
+    await c.init();
+    const validated = await c.call("workspace_validate_docs_home", { cwd: fixture.workspace, path: "docs" });
+    assert.deepEqual(validated.result.structuredContent, { ok: true }, JSON.stringify(validated));
+
+    const rejected = await c.call("workspace_validate_docs_home", { path: "docs" });
+    assert.equal(rejected.result.structuredContent.ok, false, JSON.stringify(rejected));
   } finally {
     await c.close();
   }
