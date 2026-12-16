@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { initRepo } from "../helpers/git.ts";
@@ -128,4 +128,60 @@ test("S19 commit() is idempotent across repeated runs, and resumes a partial fir
   assert.equal(existsSync(webLink), true, "the lost link file must be restored");
   assert.equal(fixture.git(fixture.workspace, "rev-parse", "HEAD"), headAfterFirst, "no needless workspace.yml re-commit");
   assert.equal(third.commitSha, headAfterFirst);
+});
+
+// An include:true entry for an unconfigured service never reaches workspace.yml's services
+// list, gets no link, and is reported excluded with reason "declined" — same on-disk check the
+// link step uses, not a plan-trusted value.
+test("commit() omits an include:true but unconfigured service from workspace.yml, excluded declined", () => {
+  const fixture = makeWorkspaceFixture();
+  const plan: WorkspacePlan = {
+    services: [
+      { path: "services/api", include: true },
+      { path: "services/shared", include: true },
+    ],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  const result = commit(fixture.workspace, plan, env(fixture.root));
+
+  const workspaceYmlPath = join(fixture.workspace, ".maestro", "workspace.yml");
+  const parsed = WorkspaceConfigSchema.parse(parse(readFileSync(workspaceYmlPath, "utf8")));
+  assert.deepEqual(parsed.services, ["services/api"]);
+  assert.equal(existsSync(join(fixture.services.shared, ".maestro", "workspace.link")), false);
+  assert.deepEqual(result.excluded.find((item) => item.path === "services/shared"), { path: "services/shared", reason: "declined" });
+});
+
+// commit() must stage and commit only workspace.yml and .gitignore — an unrelated file already
+// staged in the workspace repo stays staged and uncommitted.
+test("commit() leaves an unrelated already-staged file staged and uncommitted", () => {
+  const fixture = makeWorkspaceFixture();
+  writeFileSync(join(fixture.workspace, "unrelated.txt"), "unrelated\n");
+  fixture.git(fixture.workspace, "add", "unrelated.txt");
+  const statusBefore = fixture.git(fixture.workspace, "status", "--porcelain", "--", "unrelated.txt");
+  assert.equal(statusBefore, "A  unrelated.txt");
+
+  const plan: WorkspacePlan = {
+    services: [{ path: "services/api", include: true }],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  commit(fixture.workspace, plan, env(fixture.root));
+
+  const statusAfter = fixture.git(fixture.workspace, "status", "--porcelain", "--", "unrelated.txt");
+  assert.equal(statusAfter, "A  unrelated.txt", "the unrelated staged file must remain staged, not committed");
+});
+
+// commit() resolves workspaceRoot to absolute internally, so a relative workspaceRoot still
+// produces an absolute link path (link files always record the workspace's absolute checkout).
+test("commit() writes an absolute link path even when called with a relative workspaceRoot", () => {
+  const fixture = makeWorkspaceFixture();
+  const relativeWorkspace = relative(process.cwd(), fixture.workspace);
+  const plan: WorkspacePlan = {
+    services: [{ path: "services/api", include: true }],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  commit(relativeWorkspace, plan, env(fixture.root));
+
+  const linkPath = join(fixture.services.api, ".maestro", "workspace.link");
+  const linkContent = readFileSync(linkPath, "utf8").trim();
+  assert.equal(linkContent, fixture.workspace);
 });
