@@ -28,7 +28,7 @@ These targets are pilot acceptance criteria, except outcome 4, which is a releas
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Team config and enablement | Connection | Configuring member; human members | — | |
+| F1 | Team config and enablement | Connection | Configuring member; human members | — | #503 |
 | F2 | Slack connection and identity | Connection | Human members; agents | F1 | #447 |
 | F3 | Shared decision ledger in Slack | Decisions | Human members; agents | F2 | #448 |
 | F8 | Throttled sync and stale read cache | Decisions | Human members; agents | F3 | #454 |
