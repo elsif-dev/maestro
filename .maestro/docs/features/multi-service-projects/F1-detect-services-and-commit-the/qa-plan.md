@@ -15,7 +15,7 @@
 | S6 | `validateDocsHome` passes the workspace's default `docs/` and any other git-checkout path, and rejects a non-git directory with a reason, without throwing. | AC2 | automated | n | `test/multirepo/commit.test.ts` — validateDocsHome accept/reject |
 | S7 | `commit()` calls `validateDocsHome` internally and throws before any write when the plan's `docsHome` is not a git checkout, even when called directly (bypassing the skill's own pre-check). | AC2 | automated | n | `test/multirepo/commit.test.ts` — defense-in-depth docs-home validation |
 | S8 | `clone()` given the fixture's local-path `cloneUrl` clones into `services/billing` and returns its path; a destination that already exists under `services/<name>` is rejected before git runs, naming the conflicting path. | AC3 | automated | n | `test/multirepo/clone.test.ts` — clone by local path; existing-destination rejection |
-| S9 | `clone()` adds `services/` to the workspace repo's `.gitignore` (via `ensureGitignored`) immediately after a successful clone, verified with `git check-ignore`. | AC3 | automated | n | `test/multirepo/clone.test.ts` — services/ gitignored after clone |
+| S9 | Starting from a workspace whose `.gitignore` does not yet have a `services/` line (the fixture's own workspace `.gitignore` already contains one, so this scenario removes it first, or writes an empty `.gitignore`, before cloning), `clone()` adds `services/` to the workspace repo's `.gitignore` (via `ensureGitignored`) immediately after a successful clone, verified with `git check-ignore`; cloning again afterward does not duplicate the line. | AC3 | automated | n | `test/multirepo/clone.test.ts` — services/ gitignored after clone, no duplicate on re-run |
 | S10 | `commit()` writes `.maestro/workspace.yml` with `services` (relative paths, confirmed order), `docs_home`, `stack_idle_timeout`, and `controller_cap` defaulted to 5, validated against `WorkspaceConfigSchema`, and commits it to the workspace repo's current (main) branch; `commitSha` is read back via `git rev-parse HEAD`. | AC4 | automated | n | `test/multirepo/commit.test.ts` — workspace.yml fields and commit sha |
 | S11 | For every plan entry that is `configured` and included, `commit()` writes `.maestro/workspace.link` (one line, the workspace main checkout's absolute path) and appends its path to that service's own `.gitignore`; `git check-ignore` confirms it is ignored, and the service's own repo has no new commit. | AC4 | automated | n | `test/multirepo/link.test.ts` — link file written and gitignored, uncommitted |
 | S12 | A plan entry with `include: false` (declined unconfigured service) gets no link file and is reported under `CommitResult.excluded` with reason `"declined"`. | AC5 | automated | n | `test/multirepo/commit.test.ts` — declined service excluded, no link file |
@@ -39,6 +39,7 @@
 - Stale-link removal (S14) is an assumption beyond the PRD's literal acceptance criteria (per architecture.md); a regression here would only surface through F7's "missing link, falls back to local" path, which is out of scope for F1's own tests.
 - Single-repo invariance (S15/S16) is the main regression guard against this feature accidentally coupling unrelated single-repo code paths to `src/multirepo/`; the static-import test must be kept in sync if new call sites are added to `loadConfig`/store/`trackerFor`.
 - `.gitignore` editing (`ensureGitignored`) is new, uncommitted-by-design behavior in a service's own tracked file; a bug here could silently fail to ignore the link file, which only `git check-ignore` assertions (S11) would catch.
+- `makeWorkspaceFixture`'s workspace `.gitignore` already contains a `services/` line, so S9 and any other "`services/` gets ignored" assertion must start from a workspace with that line removed (or an empty `.gitignore`) to actually exercise the append path, and must also assert no duplicate line appears on a second clone — testing against the fixture unmodified would trivially pass without exercising `ensureGitignored` at all.
 
 ## Sign-off readiness
 
@@ -52,16 +53,9 @@
 
 ### Seed data and fixtures
 
-Build the seed workspace with a small one-shot script that calls `test/helpers/workspace-fixture.ts`'s `makeWorkspaceFixture()` and prints `fixture.workspace` (the `acme-workspace` root to point `/maestro:configure` at), e.g.:
+`makeWorkspaceFixture()` (`test/helpers/workspace-fixture.ts`) builds its workspace under `test/helpers/tmp.ts`'s `tempDir`, which is deleted on process exit — its own printed paths do not survive past the script that created them. The setup command below instead copies the fixture's whole temp root (the `acme-workspace` checkout plus the `remotes/billing.git` bare repo the fixture's `cloneUrl` points at, copied together so that path still resolves after the copy) to a fixed, persistent location outside any auto-cleaned temp directory, then prints the copied `workspace` and `cloneUrl` paths to use for `/maestro:configure` and the add-service step.
 
-```
-node --experimental-strip-types -e '
-import { makeWorkspaceFixture } from "./test/helpers/workspace-fixture.ts";
-console.log(makeWorkspaceFixture().workspace);
-'
-```
-
-The fixture plants `services/api` and `services/web` (configured), `services/shared` and `services/worker` (unconfigured), `services/notes` (non-git), a local-path-clonable `billing` source, and the `web`→`shared`/`web`→`api`/`worker`→`shared` dependency edges used by every sign-off scenario above. Each sign-off pass should call this script fresh (it creates a new temp directory per call) rather than reusing a workspace mutated by a prior pass, except S23 which deliberately re-runs against the same workspace after a first commit and a file removal.
+The copy plants `services/api` and `services/web` (configured), `services/shared` and `services/worker` (unconfigured), `services/notes` (non-git), the local-path-clonable `billing` source, and the `web`→`shared`/`web`→`api`/`worker`→`shared` dependency edges used by every sign-off scenario above. Each sign-off pass other than S23 should re-run the setup command first to get a workspace unmutated by a prior pass; S23 deliberately re-runs `/maestro:configure` against the same copy after a first commit and a `services/worker` removal, without re-running setup in between.
 
 ### Accounts
 
@@ -77,8 +71,26 @@ None started; this is a git- and filesystem-only flow, no stacks or ports are to
 
 ### Stubs and reset
 
-No stubs needed. Reset by discarding the temp workspace directory the seed script printed after each sign-off pass; `commit()` must be safe to run against a fresh copy of the same seed repeatedly (S19).
+No stubs needed. Reset by re-running the setup command, which removes and rebuilds the persistent copy; `commit()` must be safe to run against a fresh copy of the same seed repeatedly (S19).
 
 ### Setup command
 
-`npm ci` (idempotent dependency installation; run from the repository root).
+```
+node -e '
+import("./test/helpers/workspace-fixture.ts").then(({ makeWorkspaceFixture }) => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const dest = path.resolve(".maestro/runs/signoff-486");
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(dest, { recursive: true });
+  const fixture = makeWorkspaceFixture();
+  fs.cpSync(fixture.root, dest, { recursive: true });
+  console.log(JSON.stringify({
+    workspace: path.join(dest, "acme-workspace"),
+    cloneUrl: path.join(dest, "remotes", "billing.git"),
+  }, null, 2));
+}).catch((e) => { console.error(e); process.exit(1); });
+'
+```
+
+This is idempotent: it removes and rebuilds `.maestro/runs/signoff-486` on every run, so re-running it between sign-off passes always yields a clean copy of the fixture. Run it from the repository root; it prints the `workspace` path to point `/maestro:configure` at and the `cloneUrl` path to use for the add-service step.
