@@ -209,25 +209,56 @@ test("S9: merge-queue skill reports ready for human merge then waits with pr_wat
   assert.match(body, /pr_watch\s*\{until:\s*"merged"\}/);
 });
 
+/** Blank-line-delimited paragraphs, so a proximity check can require two phrases in the same block rather than anywhere in the whole document. */
+function paragraphs(body: string): string[] {
+  return body.split(/\n\s*\n/);
+}
+
+function paragraphsMatching(body: string, re: RegExp): string[] {
+  return paragraphs(body).filter(p => re.test(p));
+}
+
 test("S10: pull-request and pr-merge skills branch on all four merge_queue x auto_merge combinations", () => {
   for (const skill of ["pull-request", "pr-merge"]) {
     const body = read(`${skill}/SKILL.md`);
-    assert.match(body, /merge_queue/);
-    assert.match(body, /auto_merge/);
+    assert.match(body, /merge_queue/, skill);
+    assert.match(body, /auto_merge/, skill);
     assert.match(body, /ready for human merge/, skill);
     assert.match(body, /pr_watch\s*\{until:\s*"merged"\}/, skill);
     // Human may force it; the calling agent must never be told to pass the flag itself.
     assert.match(body, /human[^.\n]*(?:--user-requested|user_requested)/i, skill);
     assert.doesNotMatch(body, /\bcall(?:s|ing)?\b[^.\n]*pr_merge[^.\n]*user_requested:\s*true/i, skill);
     assert.doesNotMatch(body, /pass\s+--user-requested/i, skill);
+
+    // Each auto_merge: false block's own paragraph (not merely the document somewhere) must name
+    // the human hand-off and the pr_watch wait together, so the outcome sits next to its condition.
+    const offBlocks = paragraphsMatching(body, /auto_merge[^.\n]*(?:off|false|disabled)/i);
+    assert.ok(offBlocks.length > 0, `${skill}: no paragraph ties auto_merge off to its own outcome`);
+    assert.ok(offBlocks.some(p => /ready for human merge/i.test(p) && /pr_watch\s*\{until:\s*"merged"\}/.test(p)),
+      `${skill}: an auto_merge:false paragraph must itself report "ready for human merge" and wait with pr_watch`);
+    // That same off-paragraph must never also hand off to GitHub's queue (that is the on case's outcome).
+    assert.ok(offBlocks.every(p => !/gh pr merge --auto/.test(p)),
+      `${skill}: an auto_merge:false paragraph must not also instruct the GitHub --auto hand-off`);
   }
 });
 
-test("S13: pull-request and pr-merge skills hand off to GitHub's native queue or to a human depending on auto_merge", () => {
+test("S13: pull-request and pr-merge skills hand off to GitHub's native queue or to a human depending on auto_merge, each paired with its own condition", () => {
   for (const skill of ["pull-request", "pr-merge"]) {
     const body = read(`${skill}/SKILL.md`);
     assert.match(body, /gh pr merge --auto/, skill);
     assert.match(body, /ready for human merge/, skill);
+
+    // auto_merge on + GitHub queue detected: the --auto hand-off lives in the same paragraph as the "on" condition.
+    const onBlocks = paragraphsMatching(body, /auto_merge[^.\n]*\b(on|true|enabled)\b/i);
+    assert.ok(onBlocks.some(p => /gh pr merge --auto/.test(p) && /pr_watch\s*\{until:\s*"merged"\}/.test(p)),
+      `${skill}: an auto_merge:on paragraph must itself name the gh pr merge --auto hand-off and the pr_watch wait`);
+
+    // auto_merge off + GitHub queue detected: still "ready for human merge", never the GitHub hand-off, in the same paragraph.
+    const offBlocks = paragraphsMatching(body, /auto_merge[^.\n]*(?:off|false|disabled)/i);
+    assert.ok(offBlocks.some(p => /ready for human merge/i.test(p)),
+      `${skill}: an auto_merge:off paragraph must itself report "ready for human merge"`);
+    assert.ok(offBlocks.every(p => !/gh pr merge --auto/.test(p)),
+      `${skill}: an auto_merge:off paragraph must never also hand off to GitHub's queue`);
   }
 });
 

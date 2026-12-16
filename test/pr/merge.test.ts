@@ -299,6 +299,18 @@ test("S7: auto_merge disabled also refuses on a dry run", async t => {
   assert.equal(result.gates.find(g => g.name === "auto_merge")?.ok, false);
 });
 
+test("S7: a dry run with auto_merge disabled alongside another failing gate reports both, plus a passing sibling, among all 9 gates", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.featureFlags = { auto_merge: false };
+  f.fake.set({ pulls: [{ ...f.fake.state().pulls![0]!, draft: true }] });
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.equal(result.gates.length, 9);
+  assert.equal(result.gates.find(g => g.name === "auto_merge")?.ok, false);
+  assert.equal(result.gates.find(g => g.name === "pr-open")?.ok, false);
+  assert.equal(result.gates.find(g => g.name === "mergeable")?.ok, true, "a passing sibling gate still runs and reports ok alongside the two failures");
+  assert.equal(result.merged, false);
+});
+
 test("S8: user_requested bypasses only the auto_merge gate and the merge proceeds when every other gate passes", async t => {
   const f = fixture(t);
   f.ctx.cfg.featureFlags = { auto_merge: false };

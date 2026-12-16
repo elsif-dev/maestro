@@ -31,6 +31,22 @@ test("S16: merge_queue and auto_merge resolve with the correct value/source/note
   const mqOverride = configBeatsAuto.find((f) => f.name === "merge_queue");
   assert.equal(mqOverride?.value, true);
   assert.equal(mqOverride?.source, "config.yml");
+
+  // auto_merge varies the same way as merge_queue, independently of it (it has no auto-detection).
+  const amFromConfigYml = resolveFeatures(FEATURE_REGISTRY, { auto_merge: false }, {}, {});
+  const amConfig = amFromConfigYml.find((f) => f.name === "auto_merge");
+  assert.equal(amConfig?.value, false);
+  assert.equal(amConfig?.source, "config.yml");
+
+  const amFromLocal = resolveFeatures(FEATURE_REGISTRY, { auto_merge: false }, { auto_merge: true }, {});
+  const amLocal = amFromLocal.find((f) => f.name === "auto_merge");
+  assert.equal(amLocal?.value, true);
+  assert.equal(amLocal?.source, "config.local.yml");
+
+  // Both keys set independently, in config.yml and config.local.yml together.
+  const both = resolveFeatures(FEATURE_REGISTRY, { merge_queue: false, auto_merge: false }, { auto_merge: true }, {});
+  assert.deepEqual(both.find((f) => f.name === "merge_queue"), { name: "merge_queue", value: false, source: "config.yml" });
+  assert.deepEqual(both.find((f) => f.name === "auto_merge"), { name: "auto_merge", value: true, source: "config.local.yml" });
 });
 
 test("S17: a dummy toggle registered only in a test registry is listed by the production listFeatures function, with no per-toggle branch in the listing code", () => {

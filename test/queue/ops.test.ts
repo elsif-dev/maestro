@@ -1800,6 +1800,16 @@ function withFeatureFlags(f: ReturnType<typeof fixture>, flags: Partial<Record<"
   return f.ctx;
 }
 
+test("T505 S19: queueEnqueue runs its ordinary logic (never disabled) when config.yml has no features: key at all", async t => {
+  const f = fixture(t);
+  assert.equal((f.ctx.cfg as unknown as { featureFlags?: { merge_queue?: boolean } }).featureFlags?.merge_queue, true,
+    "this fixture's config has no features: block, so merge_queue resolves to its default of true");
+  seedPr(f, 1);
+  const result = await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin }) as unknown as { disabled?: true; entry?: { state: string } };
+  assert.equal(result.disabled, undefined);
+  assert.equal(result.entry?.state, "queued");
+});
+
 test("T505 S3: queueEnqueue returns disabled+next_step and never touches the store when features.merge_queue is false", async t => {
   const f = fixture(t);
   seedPr(f, 1);
@@ -1838,8 +1848,8 @@ test("T505 S9 case 4: promoteIfMerged transitions to merged, closes the batch, a
   const awaiting = f.p.store.mergeQueue.insert({ pr: 9, branch: "b9", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as QueueState, updated_at: 1 });
   const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [awaiting.id], at: 2 });
   const blocked = f.p.store.mergeQueue.insert({ pr: 10, branch: "b10", worktree: f.p.root, report_to: "owner", enqueued_at: 3, state: "queued", updated_at: 3 });
-  seedPr(f, 9);
-  f.fake.set({ pulls: [...(f.fake.state().pulls ?? []), { number: 9, head: "b9", base: "main", title: "t", body: "", state: "closed", merged: true, sha: "merge-sha-9", labels: [] }] });
+  seedPr(f, 9, "b9");
+  f.fake.set({ pulls: (f.fake.state().pulls ?? []).map(p => p.number === 9 ? { ...p, state: "closed", merged: true, mergeSha: "merge-sha-9" } : p) });
 
   const promoteIfMerged = (queueOps as unknown as { promoteIfMerged?: (ctx: typeof f.ctx, entry: QueueEntry) => Promise<QueueEntry> }).promoteIfMerged;
   assert.equal(typeof promoteIfMerged, "function", "T505 promoteIfMerged is not implemented");
@@ -1850,6 +1860,36 @@ test("T505 S9 case 4: promoteIfMerged transitions to merged, closes the batch, a
   const lock = f.p.store.mergeQueue.lock();
   assert.ok(lock && lock.state !== undefined && !("stalled_reason" in lock && lock.stalled_reason), "the driver must be re-kicked, not refused by a stale stalled_reason");
   assert.equal(f.p.store.mergeQueue.get(blocked.id)?.state, "queued", "the blocked entry itself is not claimed by promoteIfMerged directly");
+});
+
+test("T505 S9: queueNext returns no entry while a row is awaiting_human_merge, even with another row queued behind it", async t => {
+  const f = fixture(t);
+  seedPr(f, 11, "b11"); seedPr(f, 12, "b12");
+  f.p.store.mergeQueue.insert({ pr: 11, branch: "b11", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as QueueState, updated_at: 1 });
+  const queued = f.p.store.mergeQueue.insert({ pr: 12, branch: "b12", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
+  seedRunningLock(f);
+  const result = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
+  assert.equal(result.entry, null, "an awaiting_human_merge head must block claimNext exactly like any other head-of-line block");
+  assert.equal(f.p.store.mergeQueue.get(queued.id)?.state, "queued", "the row behind the awaiting entry must not be claimed");
+});
+
+test("T505 S9: merge_queue_wait/status report state awaiting_human_merge with the human hand-off next_step, and wait returns immediately", async t => {
+  const f = fixture(t);
+  seedPr(f, 13, "b13");
+  const entry = f.p.store.mergeQueue.insert({ pr: 13, branch: "b13", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as QueueState, updated_at: 1 });
+  const start = f.clock.now();
+  // Bounded so unimplemented code (no awaiting_human_merge branch, so `ctx.now() >= deadline` never
+  // trips against the fake clock) fails this test fast instead of hanging the whole suite.
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("T505 queueWait did not return immediately for awaiting_human_merge (not implemented)")), 2000));
+  const waited = await Promise.race([queueWait(f, 13, 30), timeout]);
+  assert.equal(f.clock.now(), start, "an awaiting_human_merge entry must return immediately, never sleep toward the deadline");
+  assert.equal(waited.state, "awaiting_human_merge");
+  assert.equal(waited.next_step, `ready for human merge; wait with pr_watch {until: "merged"}`);
+
+  const status = await queueStatus(f.ctx);
+  const row = status.entries.find(e => e.id === entry.id) as unknown as { state: string; next_step?: string } | undefined;
+  assert.equal(row?.state, "awaiting_human_merge");
+  assert.equal(row?.next_step, `ready for human merge; wait with pr_watch {until: "merged"}`);
 });
 
 test("#426: a refused batch dequeue names the refusal reason", async t => {

@@ -634,6 +634,7 @@ test("T505 S5: status reports the driver disabled when features.merge_queue is f
   (ctx.cfg as unknown as { featureFlags: Record<string, boolean> }).featureFlags = { merge_queue: false, auto_merge: true };
   const result = await queueStatus(ctx);
   assert.equal(result.driver.state, "disabled");
+  assert.equal(typeof (result.driver as unknown as { next_step?: string }).next_step, "string");
 });
 
 test("F9 S8: bounced status position is -1 and its eta_s follows the live sequence", async t => {

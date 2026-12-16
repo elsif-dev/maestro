@@ -1435,13 +1435,28 @@ test("T505 S9 case 2: an open multi-member batch bounces the head with the auto_
   const result = await run(x);
   assert.notDeepEqual(result, { kind: "stop", reason: "awaiting_human_merge" },
     "a real multi-member batch must never produce awaiting_human_merge");
-  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
-  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason,
+  const head = x.entries[0]!;
+  const survivors = x.entries.slice(1);
+  assert.equal(x.f.store.mergeQueue.get(head.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.get(head.id)?.reason,
     "auto_merge was disabled while this batch was open; re-enqueue to integrate solo");
-  for (const survivor of x.entries.slice(1)) {
+  for (const survivor of survivors) {
     const state = x.f.store.mergeQueue.get(survivor.id)?.state;
     assert.ok(state === "testing" || state === "integrating", `survivor pr ${survivor.pr} must still be integrating, got ${state}`);
   }
   const batch = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id });
   assert.ok(batch, "the batch must not be stranded with a dangling expected_tree");
+  assert.equal(batch!.members.find(m => m.entry_id === head.id), undefined,
+    "the bounced head must be absent from the open batch's active members");
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(x.f.dbPath, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT removed_at FROM merge_queue_batch_members WHERE batch_id = ? AND entry_id = ?").get(batch!.id, head.id) as { removed_at: number | null } | undefined;
+    assert.ok(row?.removed_at, "the bounced head's membership row must record removed_at");
+  } finally { db.close(); }
+  assert.deepEqual(x.f.stackCalls.filter(c => c.op === "apply").map(c => c.entryId), survivors.map(e => e.id),
+    "restackSurvivors must apply every survivor, in order, onto the new base");
+  assert.deepEqual(batch!.members.map(m => m.entry_id), survivors.map(e => e.id));
+  assert.deepEqual(batch!.members.map(m => m.expected_tree), x.trees.slice(1).map(t => t.expected_tree),
+    "each survivor's expected_tree is the post-restack tree the scripted apply returned");
 });

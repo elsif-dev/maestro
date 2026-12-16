@@ -58,9 +58,10 @@ test("S6 kickoff never resumes the queue driver when features.merge_queue is fal
   const { ctx, deps, calls } = fixture();
   ctx.cfg.featureFlags = { merge_queue: false };
   deps.queueDriver.status = () => ({ entries: [{ state: "queued" }] });
-  const result = await kickoff(deps, ctx);
+  const result: any = await kickoff(deps, ctx);
   assert.ok(!calls.includes("resume"), "resume must not be called while merge_queue is disabled");
   assert.equal(result.done, true);
+  assert.equal(result.driver?.state, "disabled", "the kickoff summary must report the driver as disabled (qa-plan S6)");
 });
 
 test("S6 kickoff still reopens eligible controllers when features.merge_queue is false", async () => {

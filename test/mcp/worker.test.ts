@@ -367,6 +367,21 @@ test("F5 S5: worker pr_merge returns stop with a confirmed mismatch incident", a
   assert.equal(f.p.store.mergeQueue.get(f.members[1]!.id)?.state, "failed");
 });
 
+test("T505: the worker pr_merge tool's schema never grows a user_requested field (only a human's own pr_merge call may set it)", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run", { role: "merge-queue" }));
+  const token = mintScopedToken(p, "queue-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const prMerge = (list.result.tools as { name: string; inputSchema: { properties?: Record<string, unknown> } }[]).find(t => t.name === "pr_merge");
+    assert.ok(prMerge, "pr_merge tool must be registered");
+    assert.equal("user_requested" in (prMerge!.inputSchema.properties ?? {}), false,
+      "the merge-queue worker's own pr_merge tool must never accept user_requested; only src/mcp/tools.ts's controller tool does");
+  } finally { await c.close(); }
+});
+
 test("S9 case 5: a dry run never transitions a merging entry; only the real merge attempt does", async t => {
   const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
   t.after(() => p.store.close());

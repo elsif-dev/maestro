@@ -269,8 +269,8 @@ test("S3: queue tools return a disabled result and touch no driver/store state w
     assert.deepEqual(p.store.mergeQueue.list({}), [], "merge_queue_enqueue must not insert a queue entry while disabled");
 
     const status_ = await c.call("merge_queue_status", {});
-    assert.equal(status_.structuredContent?.disabled, true, JSON.stringify(status_));
-    assert.equal(typeof status_.structuredContent?.next_step, "string");
+    assert.equal((status_.structuredContent as { driver?: { state?: string } } | undefined)?.driver?.state, "disabled", JSON.stringify(status_));
+    assert.equal(typeof (status_.structuredContent as { driver?: { next_step?: string } } | undefined)?.driver?.next_step, "string");
 
     const resume = await c.call("merge_queue_resume", {});
     assert.equal(resume.structuredContent?.disabled, true, JSON.stringify(resume));

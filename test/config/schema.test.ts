@@ -45,6 +45,10 @@ test("S2: features rejects a non-boolean value and an unknown key", () => {
   assert.equal(nonBoolean.success, false);
   assert.ok(nonBoolean.success === false && nonBoolean.error.issues.some((i) => i.path.join(".") === "features.merge_queue"));
 
+  const nonBooleanAutoMerge = ConfigSchema.safeParse(parse(`${BASE}\nfeatures: {auto_merge: "nope"}\n`));
+  assert.equal(nonBooleanAutoMerge.success, false);
+  assert.ok(nonBooleanAutoMerge.success === false && nonBooleanAutoMerge.error.issues.some((i) => i.path.join(".") === "features.auto_merge"));
+
   const unknownKey = ConfigSchema.safeParse(parse(`${BASE}\nfeatures: {bogus: true}\n`));
   assert.equal(unknownKey.success, false);
   assert.ok(unknownKey.success === false && unknownKey.error.issues.some((i) => i.path.join(".") === "features" || i.path.join(".") === "features.bogus"));
