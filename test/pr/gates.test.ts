@@ -65,7 +65,7 @@ test("classification uses docs, scenario flags, mixed paths, and configured docl
 test("green feature has ordered passing gates", async t => {
   const f = fixture(t); reviewer(f.d, "**Verdict: approve**", f.tree);
   const result = await f.run();
-  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "signoff"]);
+  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "auto_merge", "signoff"]);
   assert.ok(result.gates.every(g => g.ok), JSON.stringify(result.gates));
   assert.equal(result.head, f.head); assert.equal(result.tree, f.tree);
   assert.ok(result.gates.every(g => !("error" in g)), "ordinary gates carry no error provenance");

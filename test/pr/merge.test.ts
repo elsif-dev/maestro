@@ -102,7 +102,7 @@ test("unexpected feature resolution errors fail docs-approved after all gates ru
   assert.match(result.gates.find(g => g.name === "docs-approved")!.detail, /EISDIR/);
   assert.equal(result.gates.find(g => g.name === "docs-approved")!.ok, false);
   assert.equal(result.gates.find(g => g.name === "reviewer")?.ok, true);
-  assert.equal(result.gates.length, 8);
+  assert.equal(result.gates.length, 9);
   assert.equal(f.fake.calls().filter(c => c.argv.includes("PUT")).length, 0);
 });
 
@@ -115,7 +115,7 @@ test("git diff errors fail pr-open after all gates run", async t => {
   assert.equal(result.gates.filter(g => g.name === "pr-open").length, 1);
   assert.match(result.gates.find(g => g.name === "pr-open")!.detail, /^cannot diff missing-base\.\.\.HEAD: fatal:/);
   assert.equal(result.gates.find(g => g.name === "reviewer")?.ok, true);
-  assert.equal(result.gates.length, 8);
+  assert.equal(result.gates.length, 9);
   assert.equal(f.fake.calls().filter(c => c.argv.includes("PUT")).length, 0);
 });
 
@@ -202,7 +202,7 @@ test("F5: ordinary solo merge result retains its JSON keys and gate sequence", a
   const f = fixture(t);
   const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
   assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(result))), ["mergeable", "merged", "kind", "pr", "url", "head", "gates", "issues"]);
-  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer"]);
+  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "auto_merge"]);
   assert.equal(result.gates.some(g => "error" in g), false);
 });
 

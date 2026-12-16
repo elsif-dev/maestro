@@ -21,7 +21,7 @@ export function closingRefs(body: string): string[] {
   return [...new Set(refs)];
 }
 
-export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?: string }): Promise<MergeResult> {
+export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?: string; userRequested?: boolean }): Promise<MergeResult> {
   let worktree: string;
   try { worktree = worktreeOf(o.cwd, ctx.env); }
   catch { throw new UsageError("no PR for this worktree; run pr_create first"); }
@@ -64,7 +64,7 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
     let tracker: GateDeps["tracker"];
     try { tracker = trackerFor(ctx.cfg, { env: ctx.env, bin: o.bin }); }
     catch (error) { tracker = { relations: async () => { throw error; } } as unknown as GateDeps["tracker"]; }
-    const deps: GateDeps = { client, store: ctx.store, env: ctx.env, cfg: ctx.cfg, tracker, feature, issueRefs, changedPaths };
+    const deps: GateDeps = { client, store: ctx.store, env: ctx.env, cfg: ctx.cfg, tracker, feature, issueRefs, changedPaths, userRequested: o.userRequested };
     const evaluated = await evaluateGates(deps, { worktree, pr: state.number, localHead: headOf(worktree, ctx.env) });
     ({ kind, head, gates } = evaluated);
     if (featureError !== undefined || diffError !== undefined) gates = gates.map(g => {

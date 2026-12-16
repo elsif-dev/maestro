@@ -665,8 +665,8 @@ test("pr merge prints one line per gate and a final merge status", async t => {
   const lines = dry.stdout.trimEnd().split("\n");
   assert.equal(lines.at(-1), "not merged");
   assert.deepEqual(lines.slice(0, -1).map(line => line.match(/^(ok|FAIL) ([\w-]+): (.+)$/)?.[2]),
-    ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer"]);
-  assert.match(lines.at(-2)!, /^FAIL reviewer:/);
+    ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "auto_merge"]);
+  assert.match(lines.find(line => line.includes(" reviewer:"))!, /^FAIL reviewer:/);
 
   p.store.insertRun({ id: "review", role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: p.root, cwd: p.root, timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: 1, report: { result: "verdict: approve" } });
   p.store.insertAttempt({ run_id: "review", n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", tree, ended_at: 1 });
