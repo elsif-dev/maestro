@@ -96,3 +96,11 @@ test("two fixtures don't share paths", () => {
   assert.notEqual(a.root, b.root);
   assert.notEqual(a.cloneUrl, b.cloneUrl);
 });
+
+test("order lists every service once, providers before their consumers", () => {
+  const fx = makeWorkspaceFixture();
+  assert.deepEqual([...fx.order].sort(), Object.keys(fx.services).sort());
+  for (const edge of fx.edges) {
+    assert.ok(fx.order.indexOf(edge.to) < fx.order.indexOf(edge.from), `${edge.to} must precede ${edge.from}`);
+  }
+});
