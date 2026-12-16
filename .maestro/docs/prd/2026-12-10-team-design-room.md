@@ -132,13 +132,13 @@ Team writes, including propose and raise-question, fail with a clear error when 
 
 **Amended (2026-12-16):** As a member using Codex or OpenCode through Maestro, I want the same cached decision digest in each dispatch, so the runtime does not create a second design picture.
 
-**Amended (2026-12-16):** The seam is the per-dispatch brief constructed in `startAttempt` (`src/dispatch/launch.ts`). The digest is built fresh from the F8 cache at that moment. It is not the role prompt resolved at config load. This slice does not add a Codex or OpenCode session hook. A running agent can refresh explicitly through check-before-read. Whether a Codex or OpenCode session has a Slack MCP in its own tool list is open. If it does not, the brief still carries the shared cache, and a sync has to come from another session in that checkout that can call Slack.
+**Amended (2026-12-16):** The seam is the per-dispatch brief that `dispatch()` assembles and passes to `buildAttempt` in `src/dispatch/launch.ts`. The digest is built fresh from the F8 cache at that moment. It is not the role prompt resolved at config load. This slice does not add a Codex or OpenCode session hook. A running agent can refresh explicitly through check-before-read. Whether a Codex or OpenCode session has a Slack MCP in its own tool list is open. If it does not, the brief still carries the shared cache, and a sync has to come from another session in that checkout that can call Slack.
 
-- Given team mode is enabled and Maestro dispatches a Codex or OpenCode role, When `startAttempt` builds the brief, Then the brief includes a digest built fresh for that dispatch from the shared cache, with the same active decisions, open questions, ledger ids, omitted-count marker when truncation applies, and fresh, stale, or unavailable label as F4.
-- Given team mode is disabled, When `startAttempt` builds the brief, Then the brief contains no team digest.
-- Given the shared cache is missing or the last successful sync is older than one minute, When `startAttempt` builds the brief, Then a missing cache is labeled unavailable and an older cache is labeled stale with its age.
+- Given team mode is enabled and Maestro dispatches a Codex or OpenCode role, When `dispatch()` assembles the brief, Then the brief includes a digest built fresh for that dispatch from the shared cache, with the same active decisions, open questions, ledger ids, omitted-count marker when truncation applies, and fresh, stale, or unavailable label as F4.
+- Given team mode is disabled, When `dispatch()` assembles the brief, Then the brief contains no team digest.
+- Given the shared cache is missing or the last successful sync is older than one minute, When `dispatch()` assembles the brief, Then a missing cache is labeled unavailable and an older cache is labeled stale with its age.
 - Given a run needs a newer digest, When the agent calls check-before-read, Then Maestro returns the cached digest or a claim as F8 specifies. A running session receives no unsolicited refresh.
-- Given the Codex or OpenCode session's own MCP tools include no Slack MCP, When `startAttempt` builds the brief, Then Maestro still includes the shared cache and does not require that runtime to call Slack.
+- Given the Codex or OpenCode session's own MCP tools include no Slack MCP, When `dispatch()` assembles the brief, Then Maestro still includes the shared cache and does not require that runtime to call Slack.
 
 ### F6. Design-room documents in git
 
