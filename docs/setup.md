@@ -435,6 +435,38 @@ merge_queue:
   eta_fallback_s: 1080
 ```
 
+### Feature toggles
+
+Use `features` in `.maestro/config.yml` to control Maestro's merge queue and automatic PR merge. Both default to `true`; `config.local.yml` overrides each key independently:
+
+```yaml
+features:
+  merge_queue: true
+  auto_merge: false
+```
+
+Values resolve in this order: `default < auto-detected < config.yml < config.local.yml`. GitHub-native merge-queue detection can turn `merge_queue` off automatically; an explicit configuration value takes precedence.
+
+| `merge_queue` | `auto_merge` | Behavior |
+| --- | --- | --- |
+| on | on | Enqueue and process PRs through Maestro's merge queue; `pr_merge` can merge when its other gates pass. |
+| on | off | Enqueue as usual; the queue integrates, tests and reviews one PR at a time. A PR that passes every other gate waits in `awaiting_human_merge`, and `merge_queue_wait` / queue status report `ready for human merge` until a human merges it. A batch that was already open when `auto_merge` was turned off bounces its members with a re-enqueue reason. |
+| off | on | Queue operations are disabled; merge directly with `pr_merge` / `maestro pr merge`, subject to all gates. |
+| off | off | The controller stops at green, reports ready for human merge, and waits for a human to merge. |
+
+The `user_requested` field on the `pr_merge` tool, or `maestro pr merge --user-requested`, lets a human explicitly request a merge while `auto_merge` is off. All other merge gates still run. Skills and agents never set `user_requested` or pass `--user-requested` themselves; only a human's own direct call does.
+
+`maestro configure check` and the `configure_check` tool probe GitHub's repository rules endpoint and GraphQL `mergeQueue` field. The result is cached in `.maestro/merge-queue-detect.json`; probe errors preserve the previous result. The session-start hook refreshes detection at most every 15 minutes. `configure check` warns that both queues are active when `features.merge_queue: true` is set explicitly while GitHub's merge queue is detected; it also warns when a previously detected GitHub queue is no longer found. When GitHub's merge queue is detected and `auto_merge` is on, controllers hand the PR to GitHub's queue with `gh pr merge --auto`, then `pr_watch {until: "merged"}`. When `auto_merge` is off, they report "ready for human merge" and wait with `pr_watch {until: "merged"}`.
+
+Inspect resolved values with `maestro features`, `maestro features --json`, the `features_list` tool, or `/maestro:features`. The text view shows the value, source and detection note when present; new registered toggles appear automatically:
+
+```text
+merge_queue: off (auto-detected) GitHub merge queue detected on main
+auto_merge:  off (config.local.yml)
+```
+
+The registry currently defines `merge_queue` and `auto_merge` and leaves room for later toggles.
+
 Add `merge-queue:solo` by hand or from a feature controller when a PR, such as one carrying a migration, should be tested alone. The queue reads this label and never adds or removes it: mirroring and reconcile manage only `merge-queue` and `merge-queue:on-deck`. A `merge-queue:solo` head has a window of one; a later solo entry stops the window before it. It is defined in `src/queue/window.ts`.
 
 Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`, `dequeue`, `resume`, and `wait`.
