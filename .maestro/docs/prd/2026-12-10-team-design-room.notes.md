@@ -107,3 +107,28 @@ Code still flows through git as today. Team mode shares design work, not files o
 - Define how a machine key identifies a human when multiple people or agents use one machine; this affects the rule against self-acceptance.
 - Choose how decision digests enter context across Claude, Codex, and OpenCode; only Claude's local hook path exists today.
 - Define server/store durability and backup expectations for the authoritative team ledger and docs.
+
+## Revision 2026-12-16: Slack pivot
+
+### What changed and why
+User-directed pivot: drop the self-hosted headless team server (old F1) and per-machine Ed25519 keypair auth/allowlist. Maestro-to-Maestro communication uses the Slack MCP and a dedicated maestro Slack channel, configured per project and active only when team mode is enabled. Product core is kept: decision ledger, design-room changesets with human acceptance, and the "my agent already knew" outcome.
+
+### Interview answers (2026-12-16)
+- Storage: The decision ledger lives in Slack as structured messages in the configured maestro channel (one message per ledger event: decision, open question, answer, supersede). Design-room docs (PRD, ADRs, design notes) live in git under `.maestro/docs/team/`; git is their source of truth. Changesets are proposed and accepted in Slack and land in the repo by commit, so git's base check catches stale edits. The old read-only repository mirror (F10) is obsolete because the repo is now authoritative for docs.
+- Config and enablement: A `team:` block in the committed `.maestro/config.yml`, with `enabled: false` by default and `slack.channel` (channel id plus a display name). Committed config means the whole team shares one channel. When disabled, Maestro makes no Slack calls and installs no team hooks, digest injection, or team tools.
+- Identity (settles #459): Members are Slack users. Agent posts carry a visible agent marker. Decisions and changeset acceptances count only when a human performs them in the Slack client (reaction or thread reply) as a Slack user; acceptance must come from a Slack user other than the proposer. Remaining documented risk: the Slack MCP acts as the signed-in Slack user, so an agent holding Slack write tools could forge a human action; Maestro's team skill and tools never instruct or expose agent decide/accept, but this is not a cryptographic boundary. #459 is closed as settled with this risk recorded.
+- Slack seam: Agents call their own Slack MCP tools under the team skill's instructions. Maestro's own MCP tools format and parse ledger/changeset posts and keep the local digest cache. Maestro holds no Slack credentials, adds no MCP client or other dependency. The Claude SessionStart hook serves the digest from the local cache; any agent's sync refreshes it.
+- Slack unavailable (offline, auth expired, Slack MCP not installed): Reads use the last synced digest marked stale with its age, or "unavailable" when no cache exists. Writes (proposals, questions, decisions) fail with a clear error and are not queued. The old queued-offline-writes feature (F9) is dropped, because Slack has no request-id dedupe to make retries safe.
+- Rate limits: Incremental, throttled sync. Each checkout reads only messages newer than its last synced Slack timestamp, with at most one sync per minute shared by all local sessions in that checkout; a fresher cache skips the sync. On a rate-limit error, back off (honour Retry-After when given) and serve the stale cache. Posts are one message per ledger event.
+- Changeset acceptance flow: A proposal posts the full proposed document plus the base git blob sha of `.maestro/docs/team/<doc>`. After a human accepts in Slack, the accepting member's Maestro checks that the default branch still has that base blob; if so it opens a small docs PR through the usual pull-request flow; if the default branch moved, it marks the proposal stale in the Slack thread so the proposer can rebase and propose again. Branch protection and git history stay intact.
+
+### Consequences for the approved PRD (for the draft)
+- Removed: old F1 (team server and machine access), keypair parts of F2, F9 (queued offline writes), F10 (read-only mirror), supporting tasks #458 deployment guide for the server (rewrite as Slack setup guide instead), #460 fake team-server harness (rewrite as fake Slack MCP / fixture harness), #461 server backup/restore drill (obsolete: Slack retention and git hold the data).
+- Outcome 4 (server restart/restore drill) no longer applies; durability now rests on Slack workspace retention for the ledger and git for docs. Slack message edits/deletes and workspace retention policy are new risks (ledger is no longer server-enforced append-only).
+- Outcome 1's five-minute propagation now depends on agent-driven sync, since the hook reads only the cache.
+- Codebase facts from the original notes about the loopback daemon, SessionStart hook seam, role prompt seam for Codex/OpenCode, node:sqlite store and append-only migrations, and ConfigSchema having no team key still apply.
+
+### Open for draft
+- Exact Slack message format (machine-parseable marker for ledger events and agent tag) and how the parser tolerates edited or deleted messages.
+- Which Slack MCP tools the skill relies on (read history since ts, post message, read thread replies/reactions), and how the team skill detects that the Slack MCP is missing.
+- Whether Codex and OpenCode sessions have Slack MCP access in the member's setup; if not, they read the shared cache only.
