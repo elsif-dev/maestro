@@ -12,6 +12,9 @@ import type { Store } from "../../src/store/store.ts";
 import type { FeatureAudit } from "../../src/feature/gate-audit-events.ts";
 import { featureAudit } from "../../src/feature/audit.ts";
 import { auditWorld, ESCALATION, seedComplete } from "../helpers/audit-fixture.ts";
+import { CONFIG, fakeClock } from "../helpers/project.ts";
+import { fakeGh } from "../helpers/fake-gh.ts";
+import { writePr } from "../../src/pr/state.ts";
 
 const worktree = (branch: string) => namedWorktreePath("/repo", branch);
 const porcelain = (branch: string) => `worktree ${worktree(branch)}\nbranch refs/heads/${branch}\n\n`;
@@ -85,6 +88,30 @@ test("#325: kickoff resumes the queue when a wrap-up stop left an entry in fligh
     await kickoff(deps, ctx);
     assert.ok(!calls.includes("resume"), `no resume with only a ${state} entry`);
   }
+});
+
+test("T505 S9: kickoff promotes an awaiting_human_merge row to merged once resumed, when merge_queue is enabled", async () => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
+  commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin"), { pulls: [{ number: 9, head: "b9", base: "main", title: "t", body: "", state: "closed", merged: true, sha: "sha", mergeSha: "merge-sha-9" }] });
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const clock = fakeClock(1_000);
+  const ctx = p.ctx({ env, now: clock.now });
+  writePr(p.store, p.root, { number: 9, url: "https://github.com/o/r/pull/9", branch: "b9", base: "main", rounds: 0, reruns: {} });
+  const entry = p.store.mergeQueue.insert({ pr: 9, branch: "b9", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge", updated_at: 1 });
+
+  const deps: any = {
+    mux: { findController: async () => ({ state: "absent" }) },
+    queueDriver: { status: () => ({ entries: [p.store.mergeQueue.get(entry.id)!] }), resume: async () => {}, stop: async () => {} },
+    git: () => `worktree ${p.root}\nbranch refs/heads/main\n\n`,
+    clock: { now: clock.now, sleep: async () => {} },
+    startWork: async () => {},
+  };
+
+  const result = await kickoff(deps, ctx);
+  assert.equal(result.done, true);
+  assert.equal(p.store.mergeQueue.get(entry.id)?.state, "merged", "kickoff must call promoteIfMerged on an awaiting_human_merge row");
+  assert.equal(p.store.mergeQueue.get(entry.id)?.merge_sha, "merge-sha-9");
 });
 
 test("kickoff acquires and releases the repo session lease around each call, including cursor returns", async () => {
