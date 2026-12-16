@@ -1,0 +1,35 @@
+$ maestro workspace detect
+
+services:
+  services/api      configured
+  services/shared    unconfigured
+  services/web      configured
+  services/worker   unconfigured
+
+skipped (not a git repository):
+  services/notes
+
+order:
+  1. services/api
+  2. services/shared
+  3. services/web
+  4. services/worker
+
+cycle: (none)
+
+docs_home: docs/
+
+Run this from the workspace main checkout. This only reads and reports —
+nothing is written here. Use /maestro:configure for the interactive walk
+through that confirms this proposal and writes .maestro/workspace.yml,
+or build a WorkspacePlan file yourself and pass it to
+`maestro workspace commit --plan FILE`.
+
+$ maestro workspace detect --json
+{"services":[{"path":"services/api","configured":true},{"path":"services/shared","configured":false},{"path":"services/web","configured":true},{"path":"services/worker","configured":false}],"order":["services/api","services/shared","services/web","services/worker"],"cycle":[],"docsHome":"/home/jo/acme-workspace/docs"}
+
+With --json, the shape is the DetectResult type exactly: services (each
+with path and configured), order (by path), cycle (empty unless a cycle
+was found), docsHome (always an absolute path here, unlike the plain
+output above), and a diff field (added/removed) that only appears when
+a .maestro/workspace.yml already existed to compare against.

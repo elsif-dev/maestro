@@ -1,0 +1,35 @@
+> /maestro:configure
+
+Looking at /home/jo/acme-workspace ...
+
+This workspace already has a .maestro/workspace.yml from an earlier run.
+Detecting again and comparing against it.
+
+Added since last time (not yet in workspace.yml):
+
+  services/billing   ready   has .maestro/config.yml
+
+Removed since last time (no longer under services/, will drop out of
+workspace.yml):
+
+  services/worker
+
+Unchanged (services/api, services/shared, services/web): kept in exactly
+the order you confirmed before — re-detecting never reshuffles services
+that haven't changed.
+
+Proposed order:
+
+  1. services/api       — unchanged
+  2. services/billing   — new; depends on services/api (billing/package.json
+                           "openapi" field points at ../api/openapi.yaml)
+  3. services/shared    — unchanged
+  4. services/web       — unchanged
+
+docs_home, stack_idle_timeout and controller_cap are carried over from
+your prior confirmation (docs/, unchanged) — edit them here if anything
+has changed, otherwise they'll be kept as-is.
+
+Next: confirm or edit this order, and decide on services/billing before
+anything is written. services/worker will simply be dropped; nothing
+needs deciding about it.

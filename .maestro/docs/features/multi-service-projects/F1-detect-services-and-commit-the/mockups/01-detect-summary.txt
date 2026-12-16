@@ -1,0 +1,37 @@
+> /maestro:configure
+
+Looking at /home/jo/acme-workspace ...
+
+This directory looks like a workspace: its name ends in "-workspace" and it
+has a services/ directory. Running detection before asking anything.
+
+Services found under services/ (4 total — 2 ready, 2 need configuration):
+
+  services/api      ready                 has .maestro/config.yml
+  services/shared    needs configuration   no .maestro/config.yml yet
+  services/web      ready                 has .maestro/config.yml
+  services/worker   needs configuration   no .maestro/config.yml yet
+
+Skipped (not a git repository, left alone):
+
+  services/notes
+
+Proposed dependency order (providers before consumers):
+
+  1. services/api      — no dependencies found
+  2. services/shared   — no dependencies found
+  3. services/web      — depends on services/api (web/package.json "openapi"
+                          field points at ../api/openapi.yaml)
+                          depends on services/shared (web/package.json lists
+                          "@acme/shared" as a dependency)
+  4. services/worker   — depends on services/shared (worker/package.json
+                          lists "@acme/shared" as a dependency)
+
+No dependency cycle detected.
+
+Proposed docs home: docs/ (inside this workspace checkout — it's a git
+checkout, so it passes validation by default)
+
+Nothing has been written yet. Next: confirm or edit the order, decide what
+to do with the two services that still need configuration, and add any
+service that isn't cloned yet, before anything is saved.
