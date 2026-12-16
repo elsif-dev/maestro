@@ -78,13 +78,13 @@ Per grader model, a graded run counts as **disagreement** when its rubric score 
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Config switches and built-in grader role | Rollout | Operators | — | |
-| F2 | Grade a finished run and show it | Grading | Maestro users | F1 | |
-| F3 | Amend grades from later signals | Grading | Maestro users | F2 | |
-| F4 | GPA report | Reporting | Maestro users | F2, F3 | |
-| F5 | Drift notices and acknowledgement | Reporting | Controllers; session users | F4 | |
-| F6 | Grader agreement | Reporting | Operators; Maestro users | F3, F4 | |
-| F7 | Reweight a role inside its budget shares | Rotation | Maestro users; operators | F4, F5 | |
+| F1 | Config switches and built-in grader role | Rollout | Operators | — | #468 |
+| F2 | Grade a finished run and show it | Grading | Maestro users | F1 | #469 |
+| F3 | Amend grades from later signals | Grading | Maestro users | F2 | #470 |
+| F4 | GPA report | Reporting | Maestro users | F2, F3 | #472 |
+| F5 | Drift notices and acknowledgement | Reporting | Controllers; session users | F4 | #473 |
+| F6 | Grader agreement | Reporting | Operators; Maestro users | F3, F4 | #474 |
+| F7 | Reweight a role inside its budget shares | Rotation | Maestro users; operators | F4, F5 | #475 |
 
 ### F1. Config switches and built-in grader role
 
