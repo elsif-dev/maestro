@@ -5,11 +5,19 @@ description: Use when a controller's PR is green and it may merge it itself, onl
 
 # Merge a pull request
 
-Call `pr_merge` (CLI: `maestro pr merge`) for the worktree's PR. The tool evaluates every gate and merges only when they all pass. Never judge, argue with or work around a gate.
+`pr_merge` (CLI: `maestro pr merge`) evaluates every gate and merges only when they all pass. Never judge, argue with or work around a gate.
 
-## Prefer the queue
+Call `features_list` (or `maestro features`) first to check `merge_queue` and `auto_merge`.
 
-When `merge_queue_status` shows other entries, or this branch does not contain `origin/main`, call `merge_queue_enqueue` instead of `pr_merge`. Call `pr_merge` directly only when the branch contains `origin/main` and the queue is empty.
+**Both `merge_queue` and `auto_merge` on:** today's flow. When `merge_queue_status` shows other entries, or this branch does not contain `origin/main`, call `merge_queue_enqueue {report_to: <your ListAgents name>}` and wait for the queue to report `merged` or `bounced`. If it returns `disabled`, follow its `next_step`; if it returns a manual command, tell your user to run it. Otherwise, when the queue is empty and the branch contains `origin/main`, call `pr_merge` directly.
+
+**`merge_queue` on, `auto_merge` off:** always call `merge_queue_enqueue {report_to: <your ListAgents name>}` and `merge_queue_wait`. A direct `pr_merge` is refused while `auto_merge` is off, and the queue must integrate, test and review first. When it returns `awaiting_human_merge`, report `ready for human merge` to your starter and wait with `pr_watch {until: "merged"}`. A queue tool returning `disabled` means `merge_queue` is off; follow its `next_step`.
+
+**`merge_queue` off, `auto_merge` on:** skip the queue and call `pr_merge` through its gates directly. If `features_list` shows a GitHub merge queue detected (a note on the `merge_queue` feature), hand off instead with `gh pr merge --auto` and wait with `pr_watch {until: "merged"}`, rather than Maestro's own `pr_merge`.
+
+**`merge_queue` and `auto_merge` both off:** skip the queue and `pr_merge`. Stop at green, report `ready for human merge` to your starter, and wait with `pr_watch {until: "merged"}`.
+
+A human may force a merge by running `pr merge --user-requested` (or setting `user_requested: true` on the tool) when `auto_merge` is off; never set that option on your own call.
 
 ## Merged
 
