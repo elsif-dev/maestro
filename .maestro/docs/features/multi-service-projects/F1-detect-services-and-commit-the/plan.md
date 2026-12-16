@@ -1,6 +1,6 @@
 # Plan: Detect services and commit the workspace repo
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Detect services and commit the workspace repo (#486)
 **PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@f0bb62e
 **Architecture:** .maestro/docs/features/multi-service-projects/F1-detect-services-and-commit-the/architecture.md@b7b29b2
