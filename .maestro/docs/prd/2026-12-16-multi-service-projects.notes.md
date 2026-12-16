@@ -142,3 +142,16 @@ Small product teams with 5–20 service repos, cloned side by side into a shared
 - How the workspace-wide controller cap interacts with each repo's own concurrency/lease gate, and how a project lead's exemption is distinguished from a service lead's dispatch in the shared lease database.
 - Exact shape of the project task tree (one subtree per service) and how report_to/SendMessage gates map onto existing task-tree and inbox primitives, which are currently scoped per repo.
 - How setup's workspace detection decides which directories are "service repos" (detection heuristics) versus other unrelated directories in the shared folder.
+
+## Layout revision (user, 2026-12-16, after PRD review)
+
+This section supersedes earlier decisions above where they conflict.
+
+- **Workspace repo**: a top-level git-controlled workspace repo named `<x>-workspace` (supersedes "workspace repo at the shared directory root"). The **PRIME agent** lives at its root as the long-lived **workspace coordinator**: it starts projects with start_work (project worktree + project lead), watches all projects and the controller cap, runs workspace kickoff/wrapup, and is the report_to target for project leads; it writes no service code and makes no per-project plans.
+- **Services** live in a git-ignored `services/` directory inside the workspace (supersedes "cloned side by side in a shared directory"). Setup detects every service there (controller default: also allow adding a service by clone URL into services/).
+- **Project worktrees** are worktrees of the workspace repo, each with a project lead that coordinates the service leads. They **never merge**: after landing, the worktree is removed and the branch kept/tagged as an archive. Workspace main holds the workspace config and PRIME's state.
+- **Docs home**: all architecture, PRD and contract docs live at the workspace level — workspace main's `docs/` by default, or a location configured at setup (prompted). Project docs are committed directly to the docs home via small docs-only commits/PRs; project branches hold only working state (plan, task notes) and are archived unmerged.
+- **Ports**: setup detects all services and sets up workspace port management from them (consistent with the earlier "members use workspace ports" decision).
+- **Service stacks**: setup detects how to run each service's stack: it inspects docker-compose, Procfile, package.json/Makefile scripts and the existing `services:` block of the service's `.maestro/config.yml`, proposes start/stop/health/ports commands, the user confirms, and the recipe is written to that service's entry in `workspace.yml`. Health checks gate "running".
+- **Stack leases**: stacks run **per worktree, on demand** — a service worktree's stack (app plus dependencies such as a DB) starts only when a lead or test needs it, takes a CPU/RSS lease from the existing machine-wide lease gate (`~/.maestro/leases.db`), and stops on release or idle, so N projects × M services never all run at once. Ports come from the workspace allocation.
+- Unchanged from before: controller_cap in workspace.yml (default 5, project lead exempt — PRIME is also exempt), contract.md + spec files, hold/report/fix-forward landing, task tree + SendMessage, workspace tracker epic, single-repo behaviour unchanged for non-members.
