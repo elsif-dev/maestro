@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { stringify } from "yaml";
@@ -7,7 +7,9 @@ import { makeWorkspaceFixture } from "../helpers/workspace-fixture.ts";
 import { detect, detectServices, inferEdges, order } from "../../src/multirepo/detect.ts";
 
 // S1: detectServices lists every git repo directly under services/, by relative path, with
-// `configured` correct, and counts a worktree's `.git` *file* equally to a plain `.git` dir.
+// `configured` correct, and counts a worktree's `.git` *file* equally to a plain `.git` dir —
+// including that a worktree of a configured service carries its committed .maestro/config.yml,
+// so it reads as configured too.
 test("S1 detectServices lists api/web/shared/worker, counts a worktree .git file, and detect() skips notes", () => {
   const fixture = makeWorkspaceFixture();
   const linkedDir = join(fixture.servicesDir, "linked-api");
@@ -21,7 +23,7 @@ test("S1 detectServices lists api/web/shared/worker, counts a worktree .git file
   assert.equal(byPath.get("services/shared")?.configured, false);
   assert.equal(byPath.get("services/worker")?.configured, false);
   assert.equal(byPath.has("services/linked-api"), true, "a worktree's .git file must count as a git repo");
-  assert.equal(byPath.get("services/linked-api")?.configured, false);
+  assert.equal(byPath.get("services/linked-api")?.configured, true, "the worktree checks out api's committed .maestro/config.yml too");
   assert.equal(byPath.has("services/notes"), false, "a non-git child must not appear in detectServices");
 
   const result = detect(fixture.workspace);
@@ -163,4 +165,151 @@ test("S13 re-detect reports diff.added/removed/unchanged and carries over prior 
   const position = new Map(result.order.map((path, index) => [path, index]));
   assert.ok(position.get("services/shared")! < position.get("services/api")!);
   assert.ok(position.get("services/api")! < position.get("services/web")!);
+});
+
+// S13 (reviewer fix round): re-detect must insert a newly-added service at the first index
+// consistent with its edges to already-ordered services — mockup 08's exact case: prior
+// order api, shared, web; a new `billing` service depends on `api` only, so it belongs
+// right after api and before shared/web, not appended at the tail.
+test("S13 re-detect inserts a newly-added service right after its already-placed provider", () => {
+  const fixture = makeWorkspaceFixture();
+  // Drop worker so the fixture's exact services are api/shared/web plus the new billing,
+  // matching the mockup's own three-service-plus-one scenario precisely.
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  const billingDir = join(fixture.servicesDir, "billing");
+  mkdirSync(billingDir, { recursive: true });
+  fixture.git(billingDir, "init", "-q", "-b", "main");
+  writeFileSync(join(billingDir, "package.json"), `${JSON.stringify({
+    name: "@acme/billing",
+    version: "0.0.0",
+    dependencies: { "@acme/api": "0.0.0" },
+  }, null, 2)}\n`);
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/api", "services/shared", "services/web"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.deepEqual(result.diff!.added, ["services/billing"]);
+  assert.deepEqual(result.diff!.removed, []);
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/shared", "services/web"]);
+  assert.deepEqual(result.order, ["services/api", "services/billing", "services/shared", "services/web"]);
+});
+
+// Issue 2: a structurally invalid workspace.yml must not make detect() throw; a malformed
+// `services` field (not an array of strings) is treated as no prior state at all.
+test("detect() treats a workspace.yml with a malformed `services` field as absent", () => {
+  const fixture = makeWorkspaceFixture();
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: "services/api", // not an array at all
+    docs_home: "docs/",
+    controller_cap: 7,
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.equal(result.diff, undefined, "a malformed services field means there is nothing to diff against");
+  assert.equal(result.controllerCap, 5, "falls back to the schema default, not the malformed document's value");
+  assert.equal(result.stackIdleTimeout, undefined);
+  assert.equal(result.docsHome, join(fixture.workspace, "docs"));
+});
+
+test("detect() treats a workspace.yml whose services array has a non-string entry as absent", () => {
+  const fixture = makeWorkspaceFixture();
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/api", 5],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.equal(result.diff, undefined, "a non-string entry invalidates the whole services field");
+});
+
+// Issue 2: a structurally valid `services` array must still drive the diff even when the other
+// fields are the wrong type — those individual fields are ignored, not fatal to the document.
+test("detect() ignores wrong-typed docs_home/stack_idle_timeout/controller_cap without losing the services diff", () => {
+  const fixture = makeWorkspaceFixture();
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/api", "services/web"],
+    docs_home: 42,
+    stack_idle_timeout: "soon",
+    controller_cap: "many",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.ok(result.diff, "a structurally valid services array still produces a diff");
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/web"]);
+  assert.deepEqual(result.diff!.added.sort(), ["services/shared", "services/worker"]);
+  assert.equal(result.docsHome, join(fixture.workspace, "docs"), "non-string docs_home is ignored, default used");
+  assert.equal(result.stackIdleTimeout, undefined, "non-number stack_idle_timeout is ignored");
+  assert.equal(result.controllerCap, 5, "non-number controller_cap is ignored, schema default used");
+});
+
+// Issue 3: an openapi/proto spec path must resolve by real path containment (not just a string
+// prefix check): a nested path still lands inside its provider, a path outside every detected
+// service yields no edge, and a service naming both `openapi` and `proto` gets both edges.
+test("inferEdges resolves openapi/proto specs by path containment: nested, outside, and both fields", () => {
+  const fixture = makeWorkspaceFixture();
+
+  // Nested: api's own spec now lives one level deeper, under api/spec/; gateway's openapi
+  // field must still resolve inside api's directory.
+  mkdirSync(join(fixture.services.api, "spec"), { recursive: true });
+  writeFileSync(join(fixture.services.api, "spec", "openapi.yaml"), "openapi: 3.0.0\n");
+
+  const gatewayDir = join(fixture.servicesDir, "gateway");
+  mkdirSync(gatewayDir, { recursive: true });
+  fixture.git(gatewayDir, "init", "-q", "-b", "main");
+  writeFileSync(join(gatewayDir, "package.json"), `${JSON.stringify({
+    name: "@acme/gateway",
+    version: "0.0.0",
+    openapi: "../api/spec/openapi.yaml",
+  }, null, 2)}\n`);
+
+  // Outside: orphan's openapi field resolves outside every detected service's directory.
+  const orphanDir = join(fixture.servicesDir, "orphan");
+  mkdirSync(orphanDir, { recursive: true });
+  fixture.git(orphanDir, "init", "-q", "-b", "main");
+  writeFileSync(join(orphanDir, "package.json"), `${JSON.stringify({
+    name: "@acme/orphan",
+    version: "0.0.0",
+    openapi: "../../outside.yaml",
+  }, null, 2)}\n`);
+
+  // Both fields: multi depends on api via openapi and on shared via proto, in the same package.json.
+  const multiDir = join(fixture.servicesDir, "multi");
+  mkdirSync(multiDir, { recursive: true });
+  fixture.git(multiDir, "init", "-q", "-b", "main");
+  writeFileSync(join(multiDir, "package.json"), `${JSON.stringify({
+    name: "@acme/multi",
+    version: "0.0.0",
+    openapi: "../api/openapi.yaml",
+    proto: "../shared/shared.proto",
+  }, null, 2)}\n`);
+
+  const services = detectServices(fixture.workspace);
+  const edges = inferEdges(fixture.workspace, services);
+
+  const gatewayToApi = edges.find((e) => e.from === "services/gateway" && e.kind === "openapi");
+  assert.ok(gatewayToApi, "a nested spec path still resolves inside the provider's directory");
+  assert.equal(gatewayToApi!.to, "services/api");
+  assert.match(gatewayToApi!.reason, /\.\.\/api\/spec\/openapi\.yaml/);
+
+  const orphanEdges = edges.filter((e) => e.from === "services/orphan");
+  assert.deepEqual(orphanEdges, [], "a spec path outside every detected service yields no edge");
+
+  const multiEdges = edges.filter((e) => e.from === "services/multi");
+  assert.equal(multiEdges.length, 2, "both openapi and proto fields each yield their own edge when present together");
+  // DependencyEdge.kind only distinguishes "package" | "openapi" (src/multirepo/types.ts) — the
+  // proto convention reuses the "openapi" kind, distinguished instead by each edge's `reason`.
+  assert.ok(multiEdges.some((e) => e.kind === "openapi" && e.to === "services/api" && /"openapi"/.test(e.reason)));
+  assert.ok(multiEdges.some((e) => e.kind === "openapi" && e.to === "services/shared" && /"proto"/.test(e.reason)));
 });
