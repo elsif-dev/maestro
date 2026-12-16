@@ -446,7 +446,7 @@ test("parseMux accepts herdr and lists it in errors and usage", () => {
 
 test("USAGE lists pr rerun", () => {
   assert.match(USAGE, /pr rerun <check>/);
-  assert.match(USAGE, /pr merge \[--dry-run\] \[--json\]/);
+  assert.match(USAGE, /pr merge \[--dry-run\] \[--user-requested\] \[--json\]/);
 });
 
 test("#309: USAGE lists issue relink", () => {

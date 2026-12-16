@@ -35,9 +35,10 @@ import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueResume, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
 import { renderQueueStatus } from "../queue/render.ts";
-import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
+import { runQueueDriver } from "../queue/driver.ts";
+import { listFeatures } from "../config/features.ts";
 import type { QueueState } from "../store/store.ts";
 import { liveWorkerAttempt } from "../dispatch/live.ts";
 import { runAttempt } from "../runner/run.ts";
@@ -916,11 +917,11 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       case "pr": {
         if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun" && pos[0] !== "merge") ||
           (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
-          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft] [--replace] [--no-closes]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>\n       maestro pr merge [--dry-run] [--json]");
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft] [--replace] [--no-closes]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>\n       maestro pr merge [--dry-run] [--user-requested] [--json]");
         }
         if (pos[0] === "merge") {
           ctx = buildCtx(cwd, io.env);
-          const merged = await prMerge(ctx, { cwd, dryRun: v["dry-run"] === true });
+          const merged = await prMerge(ctx, { cwd, dryRun: v["dry-run"] === true, userRequested: v["user-requested"] === true });
           if (v.json === true) json(io, merged);
           else io.stdout.write(`${merged.gates.map(g => `${g.ok ? "ok" : "FAIL"} ${g.name}: ${g.detail}`).join("\n")}\n${merged.merged ? `merged ${merged.merge_sha}` : "not merged"}\n`);
           return OK;
@@ -957,6 +958,17 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         }));
         return OK;
       }
+      case "features": {
+        if (pos.length !== 0) throw new UsageError("usage: maestro features [--json]");
+        ctx = buildCtx(cwd, io.env);
+        const features = listFeatures(ctx.cfg.features);
+        if (v.json === true) json(io, { features });
+        else {
+          const width = Math.max(...features.map(f => f.name.length + 1));
+          io.stdout.write(`${features.map(f => `${`${f.name}:`.padEnd(width)} ${f.value ? "on" : "off"} (${f.source})${f.note ? ` ${f.note}` : ""}`).join("\n")}\n`);
+        }
+        return OK;
+      }
       case "queue": {
         const sub = pos[0];
         if (pos.length !== 1 || !["enqueue", "status", "dequeue", "next", "update", "resume", "wait"].includes(sub ?? "")) {
@@ -975,8 +987,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           return OK;
         }
         if (sub === "resume") {
-          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true, restartStalled: true, resumeAborted: true });
-          if (v.foreground === true && result.status === "started" && result.driver_id) {
+          const result = await queueResume(ctx, { foreground: v.foreground === true, restartStalled: true, resumeAborted: true });
+          if (v.foreground === true && "status" in result && result.status === "started" && result.driver_id) {
             await runQueueDriver(ctx, { driverId: result.driver_id,
               ...(result.recovered > 0 && result.recoveryReason ? { recovery: { count: result.recovered, reason: result.recoveryReason } } : {}) }, { out: line => {
               appendFileSync(join(runsDir(ctx!.cfg), "merge-queue", `${result.driver_id}.log`), line + "\n");
@@ -984,6 +996,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
             } });
           }
           if (v.json === true) json(io, result);
+          else if ("disabled" in result) io.stdout.write(`[RESUME] disabled: ${result.next_step}\n`);
           else io.stdout.write(`[RESUME] ${result.status}${"command" in result ? `: ${result.command}` : ""}${"diagnostic" in result && result.diagnostic ? ` (${result.diagnostic})` : ""}\n`);
           return OK;
         }

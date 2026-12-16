@@ -38,7 +38,8 @@ function statusEntryLine(entry: StatusEntry): string {
   const progress = entry.batch_progress ? `  (${entry.batch_progress.member_index} of ${entry.batch_progress.total})` : "";
   const eta = entry.position !== undefined && entry.eta_s !== undefined
     ? `  position=${entry.position}  eta_s=${entry.eta_s} ${formatEtaHint(entry.eta_s)}` : "";
-  return `${label}${batch}${progress}${eta}`;
+  const nextStep = entry.next_step ? `  next_step=${redactQueueLine(entry.next_step)}` : "";
+  return `${label}${batch}${progress}${eta}${nextStep}`;
 }
 
 export function renderQueueStatus(out: QueueStatus): string {
