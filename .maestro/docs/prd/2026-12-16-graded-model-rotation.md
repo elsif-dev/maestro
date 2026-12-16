@@ -3,118 +3,184 @@
 
 ## Problem
 
-Model rotation is blind to outcomes. A model that does poor work for a role keeps its share of that role's runs; the only way anyone notices is through redo work and escalations they happen to catch. `/maestro:tune` balances subscription budgets across runtimes, but nothing tells a user which model is the best value for a role within those budgets. Spend is visible in `maestro costs`; spend per unit of good work is not. Providers also ship updates that quietly shift a model's quality up or down, and new models arrive, so a fixed rotation can't keep up even if it were tuned correctly once.
+Model rotation is blind to outcomes. A model that does poor work for a role keeps its place in that role's rotation; the only way anyone notices is through redo work and escalations they happen to catch. `/maestro:tune` balances subscription budgets across runtimes, but nothing tells a user which model is the best value for a role within those budgets. Spend is visible in `maestro costs`; spend per unit of good work is not. Providers also ship updates that quietly shift a model's quality up or down, and new models arrive, so a fixed rotation can't keep up even if it were tuned correctly once.
 
-This repo is itself a heavy multi-runtime, multi-model user of its own rotation (`src/routing/pick.ts`, `src/routing/rotate.ts`), so the gap is concrete here: `rotate()` currently ranks candidates by 24-hour load and, for prepaid runtimes, by budget share (`rotate.ts:62-163`); it has no notion of which model is doing good work for a role. The approved concept and the 2026-12-16 discovery interview (notes at `.maestro/docs/prd/2026-12-16-graded-model-rotation.notes.md`) settle the shape of a fix; this PRD turns that into deliverable slices.
+This repo is itself a heavy multi-runtime, multi-model user of its own rotation (`src/routing/pick.ts`, `src/routing/rotate.ts`), so the gap is concrete here: `rotate()` currently returns a total order and `pick()` takes its head, ranked by 24-hour load and, inside the prepaid class, by budget-share reordering (`rotate.ts:62-176`); it has no notion of which model is doing good work for a role, and it never assigns a literal percentage to anything. The approved concept and the 2026-12-16 discovery interview (notes at `.maestro/docs/prd/2026-12-16-graded-model-rotation.notes.md`) settle the shape of a fix; this PRD turns that into deliverable slices that fit how `pick()`, `rotate()`, and the budget code actually work.
 
 ## Who it serves
 
-- **Maestro users running several runtimes and models per role** (starting with this repo's own rotation): they want rotation to move toward the models that do good, cost-effective work for each role, without manually re-tuning every time a provider ships an update.
+- **Maestro users running several runtimes and models per role** (starting with this repo's own rotation): they want rotation to move toward the models that do good, cost-effective work for each role, without manually re-tuning every time a provider ships an update. They read the GPA report and benefit from reweighting once it is on.
+- **Operators who configure the rollout**: grading is opt-in and off by default (`grading.enabled`), reweighting is a second, separate switch (`grading.reweight`), and the built-in `grader` role, its cheap-tier placement, and its spend on `maestro costs` are things an operator sets up and watches before trusting the rest.
 - **Controllers and session users**: they see drift notices at session kickoff and wrapup, so a quality regression or a newly strong model surfaces in the course of normal work instead of requiring a dashboard check.
-- **Operators who configure the rollout**: grading is opt-in and off by default, and starts in shadow mode; an operator decides when to enable it and when to switch reweighting on for a role.
 
 ## Outcomes
 
-1. **Grading coverage is observable and evidenced.** Once grading is enabled, every eligible finished run (excluding grader runs and non-LLM-runtime runs such as `pr-watch`'s `gh`) produces a stored grade with evidence within one grader dispatch of its conclusion. *Verify:* over a week of live or replayed runs, compare the count of eligible concluded runs against stored grades; spot-check evidence on a sample against the run's actual report and diff.
-2. **Shadow mode changes nothing about routing.** With grading enabled and reweighting off (the default state after opt-in), `rotate()`'s ranking for every role is identical to today's. *Verify:* run the existing `rotate()` unit tests and a side-by-side diff of ranking output, with and without grading enabled, over the same usage snapshot.
-3. **A degraded model is caught within about a week, in shadow mode first.** Seeded with a role that has at least 20 graded runs in 7 days, injecting consistently low grades for one model drops its computed GPA-proportional target and produces a drift notice within 7 days of the injected degradation; with reweighting switched on, the model's actual share moves toward that target under the damping cap. *Verify:* a seeded-data test that injects a degrading grade pattern over a simulated week and checks that (a) a drift notice exists within 7 simulated days, and (b) once reweighting is on, the share change is visible in the GPA report. This is a shadow-mode and test-level acceptance criterion; detection speed against a real provider regression can only be confirmed after live use.
-4. **Users can see GPA and real cost per model, per role.** The GPA report (CLI and MCP) shows, for any role with graded history, each model's rolling 7-day GPA, letter grade, graded-run count, and cost/token efficiency. *Verify:* run the report for a role with seeded grade history and check the figures against the underlying `runs`/`attempts`/grade rows.
+1. **Grading coverage is observable, with no silent gaps.** Once grading is enabled, every eligible concluded run (role is not `grader`; last attempt's runtime is `claude`, `codex`, `opencode`, or `grok` — today that excludes `pr-watch`'s `watch`/`gh`) ends with exactly one grade row. Runs skipped for being ineligible, or because no other runtime was usable (`no_other_runtime`), are counted in a separate exclusion total rather than silently missing. A grader run that errors or fails to parse leaves a visible `failed` grade job, not a gap. *Verify:* over a week of runs, the sum of (graded + excluded + failed) equals the count of concluded runs; spot-check evidence on a sample of grades against the run's actual report.
+2. **Shadow mode changes nothing about routing.** With grading enabled and reweighting off (the default once a user opts in), `rotate()`'s ranking for every role is identical to today's, because grader-role attempts are excluded from the usage `rotate()` and `sustainableRate()`/`tune` read. *Verify:* run `rotate()`'s existing unit tests and a side-by-side diff of ranking output over one usage snapshot that includes grader attempts, comparing grading-enabled against grading-disabled; the rankings must match.
+3. **A degraded model is caught within about a week, in shadow mode first.** With a role seeded past the 20-graded-runs/7-day gate, injecting a consistently low grade pattern for one model produces a drift notice (GPA move ≥ 0.5) within 7 simulated days, visible in the GPA report and at kickoff/wrapup — in shadow mode this is GPA movement alone, since no share has moved yet. Once reweighting is switched on for that role, the same model's applied share moves toward its GPA-proportional target under the probation/floor/step rules, and the drift notice's text gains the share clause. *Verify:* a seeded-data test that injects the degrading pattern over a simulated week and checks (a) a drift notice exists within 7 simulated days in shadow mode, and (b) with reweighting on, the GPA report shows the applied share change. Detection speed against a real provider regression can only be confirmed after live use.
+4. **Users can see GPA, applied share, and real cost per model, per role.** The GPA report (CLI and MCP) shows, for any role with graded history, each model's rolling 7-day GPA, letter grade, graded-run count, its applied share (or "not reweighted" when the role hasn't crossed the gate or reweighting is off), and that window's cost and tokens. *Verify:* run the report for a role with seeded grade history and check the figures against the underlying `grades`, amendment, and run/attempt rows.
+
+## Grade math
+
+### Component scores
+
+Rubric, outcome, and efficiency are each a number from 0 to 1.
+
+- **Rubric:** the grader's parsed `rubric: <0-1 number>` line (F2).
+- **Outcome:** each directional signal present scores 1 (approve, pass, accept) or 0 (changes-requested, reject, redo, failed QA, or an escalation/fallback error). The outcome term is the mean of the directional signals present for that run. `sandbox`/`inconclusive` reviewer results and `resumed` runs are not directional and never enter this term; with no directional signal present, the outcome term does not exist (F3).
+- **Efficiency:** the mean of two peer-percentile scores — cost and tokens — among eligible concluded runs of the same role in the trailing 7 days, excluding the run itself. Each score is 1 minus that run's percentile in that peer set (cheaper, or fewer tokens, scores higher). With fewer than 5 peers, or with neither cost nor tokens available, efficiency does not exist for that run. Efficiency is computed once, at first grade, and is never recomputed by a later amendment.
+
+### Blend and letters
+
+Blended score = (0.5 × rubric + 0.3 × outcome + 0.2 × efficiency) × 4, giving a 0–4 scale. When outcome has no signal, its 0.3 weight folds onto rubric; when efficiency doesn't exist, its 0.2 weight folds onto rubric the same way; both can fold at once. Weights are configurable (`grading.weights`); the fold rule holds whatever the configured weights are.
+
+Letters, for a single grade and for a GPA average alike: **A ≥ 3.2, B ≥ 2.4, C ≥ 1.6, D ≥ 0.8, otherwise F.**
+
+**Worked example.** A `dev` run is graded at conclusion with rubric 0.80. No outcome signal exists yet, so its 0.3 weight folds into rubric (effective weights: rubric 0.8, efficiency 0.2). Efficiency comes out to 0.60.
+
+```
+blended = (0.8 × 0.80 + 0.2 × 0.60) × 4
+        = (0.64 + 0.12) × 4
+        = 0.76 × 4 = 3.04  →  B
+```
+
+A day later a reviewer approves the related PR — a positive outcome signal. The amendment recomputes with the full weights restored and the frozen efficiency score:
+
+```
+blended = (0.5 × 0.80 + 0.3 × 1.0 + 0.2 × 0.60) × 4
+        = (0.40 + 0.30 + 0.12) × 4
+        = 0.82 × 4 = 3.28  →  A
+```
+
+The grade row's rubric score (0.80) and initial evidence are unchanged. The amendment stores the prior blend (3.04, B), the new blend (3.28, A), and the full signal set that produced it (one approve).
+
+### Share ledger
+
+Reweighting (F7) keeps a persisted per-(role, model) share, applied **only within the candidate class that already supplies today's head** — the prepaid class (free or subscription) when it has a usable candidate, otherwise the API class (`rotate()`, `rotate.ts:57-58, 141-172`). It never moves a model across that boundary, never writes `budget_overrides`, and never changes `sustainableRate()`.
+
+Each UTC day, for a role's eligible class:
+
+1. A model with fewer than 10 grades in the trailing 7 days (probation) targets a fixed 10% share.
+2. A model with 10 or more grades (graduated) targets a GPA-proportional split of the remaining share (100% minus the probation total), subject to a 5% floor.
+3. If probation targets alone sum past 100%, scale them down to sum to 100% and give every graduated model 0% that day.
+4. Normalize so all targets in the class sum to exactly 100%.
+5. Move each model's applied share toward its target by at most 10 percentage points that day (the damping cap); a model already within 10 points of its target reaches it exactly.
+
+**Worked example.** A role's prepaid class has three models. Yesterday's applied shares: A 30%, B 10%, C 60%. B is on probation (8 grades/7d) and targets a fixed 10%. A and C are graduated with GPAs 3.6 and 2.0; they split the remaining 90% by GPA: A targets 90% × 3.6/5.6 ≈ 57.86%, C targets 90% × 2.0/5.6 ≈ 32.14%. Both clear the 5% floor, and 10 + 57.86 + 32.14 = 100, so no further normalization is needed.
+
+Applying the capped step: A's gap is +27.86 points, capped to +10 → A moves to 40%. C's gap is −27.86 points, capped to −10 → C moves to 50%. B's gap is 0 → B stays at 10%. Applied shares after the step: 40 + 10 + 50 = 100%, the same total as before the step (30 + 10 + 60 = 100%).
+
+### Agreement (F6)
+
+Per grader model, a graded run counts as **disagreement** when its rubric score is ≥ 0.6 and its resolved outcome term is negative (0), or when its rubric score is < 0.4 and its resolved outcome term is positive (1). The reverse pairings count as **agreement**. A rubric score from 0.4 up to 0.6, or a run whose outcome term never resolved (no directional signal recorded), is excluded from the denominator entirely.
 
 ## Sub-features
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Grade storage and migration | Grading | Maestro users | — | |
-| F2 | Grader role and finish trigger | Grading | Maestro users | F1 | |
-| F3 | Outcome signal capture and amendment | Grading | Maestro users | F1, F2 | |
-| F4 | GPA computation and report | Reporting | Maestro users | F1 | |
-| F5 | Shadow-mode reweighting inside rotate() | Rotation | Maestro users; operators | F4 | |
-| F6 | Probation, floor and damping | Rotation | Maestro users | F5 | |
-| F7 | Drift notices in kickoff, wrapup and the report | Reporting | Maestro users; controllers/session users | F4, F6 | |
-| F8 | Grader agreement metric | Reporting | Maestro users; operators | F3, F4 | |
+| F1 | Config switches and built-in grader role | Rollout | Operators | — | |
+| F2 | Grade a finished run and show it | Grading | Maestro users | F1 | |
+| F3 | Amend grades from later signals | Grading | Maestro users | F2 | |
+| F4 | GPA report | Reporting | Maestro users | F2, F3 | |
+| F5 | Drift notices and acknowledgement | Reporting | Controllers; session users | F4 | |
+| F6 | Grader agreement | Reporting | Operators; Maestro users | F3, F4 | |
+| F7 | Reweight a role inside its budget shares | Rotation | Maestro users; operators | F4, F5 | |
 
-### F1. Grade storage and migration
+### F1. Config switches and built-in grader role
 
-As Maestro, I want a durable per-(role, model) grade record with evidence and an amendment history, so later signals can revise a grade without a second LLM call and without losing the original evidence.
+As an operator, I want grading off by default behind explicit switches, and a built-in cheap, cross-runtime grader role, so enabling grading is a deliberate, reversible choice and grading has somewhere to run.
 
-- Given the per-checkout `.maestro/maestro.db` has no grade tables, When an append-only migration runs (following the repo's append-only migration rule in `src/store/migrations.ts`), Then it adds a grades table (run id, role, model, runtime, rubric score, outcome score, efficiency score, blended score, letter grade, evidence, created_at) and a grade-amendments table (grade id, triggering signal, prior score, new score, evidence, amended_at).
-- Given a grade exists for a run, When a later outcome signal arrives (F3), Then Maestro appends a new amendment row linked to that grade; the original grade row's rubric score and initial evidence are never rewritten, so the full history stays readable.
-- Given grading is disabled in configuration, When any run concludes, Then no grade or amendment row is written for it.
+- Given a config with no `grading` key, When a run concludes, Then no grader is dispatched, no grade row is written, and `rotate()`'s ranking is unchanged (defaults: `grading.enabled` false, `grading.reweight` false).
+- Given an operator sets `grading.enabled: true`, When Maestro loads config, Then `ConfigSchema`/`LocalConfigSchema` (`src/config/schema.ts:322-348, 441-455`) accept `grading.weights` (default 0.5/0.3/0.2), `grading.probation.grades` (10), `grading.probation.share` (0.10), `grading.floor` (0.05), `grading.step` (0.10), `grading.minGradedRuns` (20), and `grading.drift.gpaDelta`/`shareDelta` (0.5 / 0.10); an invalid value fails config load with a clear diagnostic rather than silently defaulting.
+- Given `grading.enabled` is true, When Maestro resolves the `grader` role, Then it is a built-in role (`agents/agents.yml` plus a new `agents/grader.md`) whose candidate list is cheap tiers only, with no `default_tier`, declaring `weight` and `prompt_file` like other built-in roles (`src/config/builtin.ts:11-14`). Its prompt's rubric is one short, generic rubric shared by every graded role for now; per-role rubric text stays a later follow-up and is not a dependency here. The prompt ends its report with a single `rubric: <0-1 number>` line; a report Maestro cannot parse that way fails the grader job (F2) rather than storing a guessed score, and is retried once.
 
-### F2. Grader role and finish trigger
+### F2. Grade a finished run and show it
 
-As a Maestro user with grading enabled, I want every eligible finished run graded automatically on a cheap, cross-runtime tier, so quality is measured without an added workflow step.
+As a Maestro user, I want every eligible finished run graded on a cheap, cross-runtime grader as soon as it concludes, and I want to read that grade back by run id, so grading produces a visible, checkable result from day one.
 
-- Given a run concludes (`concludeRun()` in `src/dispatch/conclude.ts`, called from `wait()` in `src/dispatch/wait.ts`) and grading is enabled, When that run is not itself a `grader`-role run and did not run on a non-LLM runtime (for example `pr-watch`'s `gh`), Then Maestro dispatches a `grader` role run on its configured cheap tier, carrying a `reviews:`-style tag that forces it onto a runtime different from the graded run (reusing the mechanism at `src/dispatch/launch.ts:615-629` and `src/routing/pick.ts:91-98`), and passes it the graded run's task, report, and diff.
-- Given the grader run finishes with a rubric score, When Maestro stores the grade (F1), Then it blends that rubric score with whatever outcome and efficiency signals are already available at that moment, using the configured 50/30/20 (rubric/outcome/efficiency) weights, with the outcome weight folded into the rubric weight when no outcome signal is yet available.
-- Given a concluding run is itself a `grader`-role run, or ran on a non-LLM runtime, When Maestro evaluates it for grading, Then it skips grading entirely and dispatches no grader run for it.
+- Given grading is enabled and a run concludes (the compare-and-set that wins in `concludeRun()`, `src/dispatch/conclude.ts:6-13`, called from `wait.ts`, `stop.ts`'s `concludeEnded`, `launch.ts`'s `concludeHostFailure`, or `lease/wait.ts`), When that run's role is not `grader` and its last attempt's runtime is one of `claude`, `codex`, `opencode`, or `grok` (today that excludes `pr-watch`'s `watch`/`gh`, `src/pr/watch.ts:83-89`), Then the same transaction inserts one `grade_jobs` row, unique on `run_id`, with status `pending`.
+- Given a `grade_jobs` row is pending, When that transaction commits, or Maestro starts a `dispatch` or `wait` call afterward, Then Maestro drains pending jobs by launching a detached `grader` run tagged `reviews:<graded run id>`, so `launch.ts` passes `reviewsRuntime` and `pick()` prefers a different runtime (`launch.ts:615-622`, `pick.ts:91-97`); the drain never runs inside `concludeRun()`'s own transaction, and a job already `dispatched` is not launched twice.
+- Given every usable grader candidate shares the graded run's own runtime, When Maestro would otherwise dispatch, Then it does not; the job's status becomes `skipped` with reason `no_other_runtime`, and no grade is written for that run.
+- Given a grader run finishes and its last line parses as `rubric: <0-1 number>`, When Maestro stores the grade, Then it writes one row in a new `grades` table (migration appended to the main-checkout `.maestro/maestro.db`, `src/store/migrations.ts`, after `2026-12-02-merge-queue-lock-waiting-on`) keyed by `run_id`, holding role, the graded run's last attempt's runtime/tier/model/attempt number, the rubric score, the component scores and weights used, the initial blended score and letter, evidence (the grader's report excerpt and paths, not a diff blob), `grader_run_id`, and the grader's model; earlier attempts of a fallen-back run are not separately graded.
+- Given the grader's report does not parse as a `rubric:` line, When Maestro processes its conclusion, Then the job is retried once more; if that also fails, the job's status becomes `failed` and no grade row is written — a visible failed job, not a silent gap.
+- Given the graded run's working tree is still a git worktree whose current `HEAD` equals the attempt's recorded `head`, When Maestro builds the grader's brief, Then it may include a `git diff` against that head, truncated to a fixed byte cap; otherwise the brief states the diff is unavailable. The brief always carries the graded run's task brief, report, attempt metadata, and any outcome signals already stored.
+- Given grader-role attempts exist, When Maestro computes `modelUsage()` for `rotate()`'s load order or for `sustainableRate()`/`tune` (`sqlite.ts:739-751`, `src/budget/effective.ts:23-51`), Then those grader attempts are excluded, so grading traffic alone never changes which model `pick()` returns; grader tokens and `cost_usd` remain visible in `maestro costs`, grouped separately by role.
+- Given a user asks for a specific run's grade through the CLI or the equivalent MCP tool, When Maestro responds, Then it returns the letter, the three component scores, the blended score, the stored evidence, and any amendments (F3), or a clear "ungraded" result (including the skip/failure reason) when no grade exists.
 
-### F3. Outcome signal capture and amendment
+### F3. Amend grades from later signals
 
-As a Maestro user, I want a run's real outcome — redo, rejection, reviewer verdict, escalation, or test result — folded into its grade as it becomes known, so the grade reflects what actually happened, without another LLM call.
+As a Maestro user, I want a run's grade to pick up its real outcome as that becomes known — without a second LLM call — so the grade reflects what actually happened.
 
-- Given a controller redoes or rejects a run's work, When it records that verdict through an explicit verdict tool or CLI command (new surface; exact shape open, see Risks), Then Maestro stores that outcome signal against the run it concerns.
-- Given a run has a stored grade and a new outcome signal becomes available afterward (a reviewer verdict via `reviewerVerdict()` in `src/queue/member-removal.ts`, a QA result in `run_qa_results`, or an escalation/fallback reason from `after()` in `src/routing/after.ts`), When Maestro detects it, Then it recomputes the blended score and letter grade arithmetically (no LLM call), appends an amendment row (F1) recording the prior score, the new score, and which signal triggered the change, and leaves the original rubric score untouched.
-- Given no outcome signal ever arrives for a run's grade, When that grade is read, Then its 30% outcome weight is attributed to the rubric score, per the configured blend.
+- Given a graded run's reviewer run concludes with `tags.reviews` pointing at it, When `classifyReviewerResult()` (`src/pr/gates.ts:54-64`) resolves to `approve` or `changes`, Then Maestro records that as a directional outcome signal (1 or 0) against the graded run; `sandbox` and `inconclusive` are not directional and are not recorded as a signal.
+- Given a graded run gets a `run_qa_results` row, or a later attempt on the same run records an `error_kind`/`fallback_reason` through `after()` (`src/routing/after.ts`), When that row is written, Then Maestro records the corresponding directional signal (pass/fail, or escalation/fallback as negative) against the graded run.
+- Given a controller wants to record that it redid or rejected a run's work, When it calls a new CLI command and the matching MCP tool naming that run id, Then Maestro stores `{run id, redo|reject, time}` as a directional negative signal; `parent_run_id` from `resume()` is not treated as a redo/reject signal on its own.
+- Given any of these signals lands after a grade already exists, When Maestro processes it, Then it recomputes the blended score and letter from the stored rubric score, the frozen efficiency score, and the full signal set now on record (not just the new one), appends one amendment row with the prior blend, the new blend, and that full signal set, and leaves the rubric score and initial evidence untouched. Because each amendment recomputes from the complete stored signal set, the order in which signals arrive does not change the resulting score.
+- Given a run's grade has no directional outcome signal at all, When its blended score is read, Then the 0.3 outcome weight stays folded into rubric, as at first grade.
 
-### F4. GPA computation and report
+### F4. GPA report
 
-As a Maestro user, I want a rolling 7-day GPA per (role, model), with its evidence and cost, visible from the CLI and MCP, so I can see which models are doing well without reading raw grade rows.
+As a Maestro user, I want a rolling 7-day GPA per (role, model), with its evidence-backed grades, applied share, and real cost, visible from the CLI and the equivalent MCP tool, so I can see which models are doing well without reading raw rows.
 
-- Given stored grades (with any amendments applied) for a role and model within the trailing 7 days, When GPA is computed, Then it averages their current blended scores into a 0–4 GPA and letter grade, recomputed daily.
-- Given a user runs the GPA report from the CLI or the equivalent MCP tool, When it renders for a role, Then it lists each model's GPA, letter grade, graded-run count in the window, and cost/token efficiency, drawn from the grade and run/attempt data.
-- Given a role or model has zero grades in the trailing 7 days, When the report renders that cell, Then it is shown as ungraded, not as a zero GPA.
+- Given stored grades and their amendments (F2, F3) for a role and model within the trailing 7 days, When the report is read, Then GPA is computed on that read — a pure function of current blended scores, with no separate daily GPA job — as their mean, with a letter using the same cut-points as a single grade.
+- Given a user runs the GPA report (CLI and MCP), When it renders a role, Then each model's row shows GPA, letter, graded-run count in the window, its applied share if reweighting is on for that role or "not reweighted" otherwise (F7), and that window's cost and tokens for that model in that role.
+- Given a role or model has zero grades in the trailing 7 days, When the report renders that cell, Then it is shown as ungraded, distinct from a GPA of 0.
 
-### F5. Shadow-mode reweighting inside rotate()
+### F5. Drift notices and acknowledgement
 
-As a Maestro user, I want to turn grading on and watch GPA and shares before any routing changes, so I can trust the data before it drives rotation.
+As a Maestro user, I want to be told in plain language when a model's GPA or applied share moves sharply, so I notice a regression or a newly strong model in the course of normal work.
 
-- Given grading is enabled but reweighting is off for a role (shadow mode, the default once a user opts in), When `pick()`/`rotate()` choose a model for that role, Then the resulting ranking is identical to today's: GPA data is computed and reported (F4) but never read inside `rotate()`.
-- Given a user switches reweighting on for a role, When `rotate()` ranks that role's candidates, Then it applies a per-(role, model) weight derived from GPA inside the existing budget-share ordering produced by `/maestro:tune` (`src/budget/tune.ts`, `sustainableRate()` in `src/budget/effective.ts`), without changing which tiers or models are candidates and without touching the escalation/fallback logic in `after()`.
-- Given reweighting is switched on for one role, When another role has not had it switched on, Then that other role's ranking is unaffected.
+- Given the share ledger's once-per-UTC-day step (F7) runs for a role with reweighting on — or, for a role without reweighting on, the same lazy once-per-day check runs against GPA alone, on the first `pick` or report call of that day — When a role/model's GPA moves by at least 0.5, or its applied share moves by at least 10 percentage points (both configurable via `grading.drift`), against the previous day's stored values, Then Maestro stores a drift notice with plain-language text (for example, "codex-x dev GPA 3.6 → 2.4 this week") naming the role, model, and period; before reweighting is on for that role, the notice reports GPA movement only, and the share clause is added once F7 is switched on there.
+- Given no threshold is crossed on a given day's check, When it completes, Then no drift notice is created; a day with no `pick`/report call at all takes no step, and missed days do not stack.
+- Given unread drift notices exist, When a session runs `session kickoff` or builds its wrapup summary (`src/session/kickoff.ts:20-56`'s result, and `buildSummary()` in `src/session/summary.ts`), Then both surfaces list the unread notices, and the GPA report lists the same notices. Showing a notice on any of these surfaces does not mark it read.
+- Given a user runs `maestro grades ack <id>` or the matching MCP tool, When it completes, Then that notice is marked acknowledged and no longer appears as unread on kickoff, wrapup, or the report. Notices are never pushed through inbox or a mux finish notice; they wait to be read.
 
-### F6. Probation, floor and damping
-
-As a Maestro user, I want new models protected by a small floor share and GPA weight changes to move gradually, so one bad or lucky week can't starve or dominate a model.
-
-- Given a model has fewer than 10 grades in the rolling 7-day window for a role, When reweighting is on for that role, Then it keeps a fixed 10% share (configurable) regardless of its partial GPA.
-- Given daily recompute runs for a role with reweighting on, When a model's GPA-proportional target share differs from its current share, Then the share moves toward that target by at most a capped step (default 10 percentage points per day, configurable), never jumping directly to the target.
-- Given any graded model's computed target share would fall below 5%, When daily recompute applies it, Then its share is raised to a 5% floor so it keeps enough work to recover.
-- Given a role has fewer than 20 graded runs in the trailing 7 days, When daily recompute runs, Then reweighting stays off for that role and its configured rotation is used unchanged, even though every run in that role is still graded and reported (F2, F4).
-
-### F7. Drift notices in kickoff, wrapup and the report
-
-As a Maestro user, I want to be told in plain language when a model's grade or share moves sharply, so I notice a regression or a newly strong model without watching a dashboard.
-
-- Given daily recompute finds a role/model's GPA or share has moved beyond a configured threshold, When it completes, Then Maestro stores a drift notice with plain-language text (for example, "codex-x dev GPA 3.6 → 2.4 this week; share cut 30% → 12%") referencing the role, model, and period.
-- Given unread drift notices exist, When a session runs kickoff or wrapup (`src/session/kickoff.ts`, `src/session/wrapup.ts`), Then they are shown in that summary, and they remain unread until the user acknowledges them, not merely because a session ended.
-- Given unread drift notices exist, When a user runs the GPA report (CLI or MCP), Then the same notices appear there, and acknowledging a notice through either surface marks it read everywhere.
-- Given a daily recompute finds no threshold crossed, When it completes, Then no drift notice is created.
-
-### F8. Grader agreement metric
+### F6. Grader agreement
 
 As a Maestro user, I want to know how often a grader model's rubric score agreed with what later actually happened, so I can judge whether to trust a particular grader model.
 
-- Given a grade has a rubric score and a later outcome signal (F3) that resolves to a clear direction (for example, a high rubric score followed by rejection is disagreement), When agreement is computed, Then it is tallied per grader model as a directional agreement percentage, using only signals already stored, with no additional LLM call.
-- Given a user reads the GPA report, When grader agreement is shown, Then it appears per grader model, listed separately from the GPA of the roles that model grades.
-- Given a grade's outcome signal is ambiguous or absent, When agreement is computed, Then that grade is excluded from the agreement denominator rather than counted toward either side.
+- Given a grade has a rubric score and a resolved directional outcome term (F3), When agreement is computed for that grader model, Then a rubric score ≥ 0.6 paired with a negative outcome, or a rubric score < 0.4 paired with a positive outcome, counts as disagreement; the reverse pairings count as agreement; a rubric score between 0.4 and 0.6, or a run whose outcome term is still folded (no directional signal recorded), is excluded from the denominator.
+- Given a user reads the GPA report, When grader agreement is shown, Then it is listed per grader model, as a percentage, separate from the GPA of the roles that model grades, using only signals already stored and no additional model call.
+
+### F7. Reweight a role inside its budget shares
+
+As a Maestro user, I want a role's rotation to move toward its best-value models once there is enough grading history, inside the budget shares `/maestro:tune` already set, so quality steers rotation without fighting subscription budgeting.
+
+- Given a role has fewer than 20 graded runs in the trailing 7 days, When the daily share step runs for that role, Then it applies no shares and `rotate()`'s ranking for that role is unchanged.
+- Given a role has at least 20 graded runs in the trailing 7 days and `grading.reweight` is on for it, When the daily step runs, Then it computes each eligible-class model's target share (probation 10% below 10 grades/7d, GPA-proportional split of the remainder above that, 5% floor, scaled down together if probation alone exceeds 100%, normalized to sum to 100%) and moves each model's applied share toward that target by at most 10 percentage points for the day (Grade math, "Share ledger").
+- Given reweighting is on and `pick()` hands `rotate()` its usual candidate list, When `rotate()` ranks the class that supplies today's head (prepaid if it has a usable candidate, else API; `rotate.ts:57-58, 141-172`), Then it ranks that class's models by deficit against their applied share — the model furthest below its share, by observed picks in the current window, goes first — with today's existing load order breaking ties. Models outside that class keep a reported GPA and a stored share of 0 until they enter it. `budget_overrides` and `sustainableRate()` are never written or changed.
+- Given a role uses an explicit `--tier` request or has `default_tier` set (for example `merge-queue`), When `pick()` resolves it, Then it returns through `settle()` before reaching `rotate()` (`pick.ts:55-59`) exactly as it does today; reweighting never applies to those paths.
+
+## Supporting tasks
+
+- **Fake grader harness** (before F2): a stub runtime that returns a configured rubric number, with an injectable clock and outcome rows, so every acceptance test grades without starting a real model CLI.
+- **Grading config schema and `docs/setup.md`** (before F1): add the `grading.*` keys to `src/config/schema.ts` and document them beside the rotation section, including the shadow-then-reweight sequence and the grader-attempt usage exclusion.
+- **Grader role prompt and config entry** (with F1, depends on the schema task): the `grader` role, its cheap-tier candidates, `agents/grader.md`, and the `reviews:`-tag dispatch, including the documented `no_other_runtime` skip.
+- **Daily snapshot** (before F4, depends on F2): one clock-injected, lazy once-per-UTC-day recompute that the GPA report, drift notices, and reweighting all read from; it is not a background job.
+- **Notice acknowledgement** (with F5): `maestro grades ack` and the matching MCP tool, shared by kickoff, wrapup, and the GPA report.
+- **Grader spend on `maestro costs`** (with F2): group `maestro costs` by role so grader tokens and dollars are visible on their own, ahead of the still-open numeric grader-spend cap.
 
 ## Out of scope
 
-- **Overriding `/maestro:tune` budget shares.** Reweighting acts inside the shares `/maestro:tune` sets; it never changes them.
-- **Bandit or other learning-router maths.** The probation share (F6) covers exploration simply.
+- **Overriding `/maestro:tune` budget shares, `budget_overrides`, or `sustainableRate()`.** Reweighting reads today's ordering and applies only inside it; it never changes what `/maestro:tune` sets.
+- **GPA moving a model across the prepaid/API boundary.** Reweighting (F7) acts only within the candidate class that already supplies today's head (prepaid if usable, else API); a model never gains or loses rank by crossing that boundary.
+- **Bandit or other learning-router maths.** The probation share (F7) covers exploration simply.
 - **League tables or relegation views.** The GPA report is a plain listing, not a competitive presentation.
-- **Grading the grader beyond the agreement metric (F8).** No second-order grading layer.
+- **Grading the grader beyond the agreement metric (F6).** No second-order grading layer.
 - **Grading per task type, finer than per role.** Grades and GPA stay at (role, model) granularity.
-- **Grading a sample of runs instead of every eligible run.** Sampling is not in scope; every eligible run is graded (F2).
-- **Changing tiers or escalation logic.** Reweighting never alters which tiers exist, which models are candidates, or `after()`'s fallback behavior.
+- **Grading a sample of runs instead of every eligible run.** Every eligible run is graded (F2); skipped and failed jobs are counted, not substituted with sampling.
+- **Changing tiers or escalation logic, including the explicit-`--tier` and role-`default_tier` paths** (for example `merge-queue`), which continue to bypass reweighting entirely through `settle()` (`pick.ts:55-59`).
+- **Live interrupts for drift notices.** They wait in kickoff, wrapup, and the report until acknowledged (F5); there is no push notification.
+- **Treating a `resumed` run as an outcome signal.** Only the late signals named in F3 (reviewer verdict, QA result, escalation/fallback, and the new redo/reject record) move a grade; `parent_run_id` alone does not.
 
 ## Risks and open questions
 
-- **Controller redo/reject capture mechanism (open).** F3 assumes a new explicit verdict surface (a CLI command or MCP tool a controller calls when it redoes or rejects work). Neither the exact shape nor controller adoption is settled; design should confirm the surface and whether it will reliably be used before relying on it as a primary outcome signal.
-- **Per-role rubric content (open, kept short here).** Each graded role needs its own short quality rubric for the 50% rubric weight. This PRD does not draft rubric text per role; design/HLD should write one short rubric per role (dev, reviewer, qa, architect, and so on) and expect to iterate after seeing real grader output.
-- **Grader cost cap (open).** The grader role already runs on a cheap tier, which bounds most of its cost, but there is no numeric cap yet on grader spend or tokens per run or per week. Design should set one (for example, a per-run token/cost ceiling and a weekly grader-spend ceiling visible in `maestro costs`) before rollout, and decide what happens when it is hit — skip grading that run, or queue it.
-- **Noisy or gameable grades, and feedback loops (carried from the concept).** LLM grading inconsistency and sparse outcome signals could move routing on bad data; a demoted model could get too few further grades to recover, or weights could swing week to week. Shadow mode (F5) and the agreement metric (F8) are the planned mitigations; whether they are enough can only be judged after running shadow mode in this repo for a real period.
-- **GPA report exact shape (open, kept to data contents here).** F4 specifies what the report must show (GPA, letter, graded-run count, efficiency, per model and role); the literal CLI/MCP output format — table columns, flags, pagination — is left to implementation.
-- **Amendment ordering under concurrent signals (open).** If two outcome signals for the same run arrive close together (for example a redo and a reviewer verdict), F3 does not specify whether each amendment recomputes from the prior amended state or from the full available signal set each time. Implementation should pick one approach and document it, since it affects the amendment history's meaning.
-- **Drift threshold tuning (open).** F7's "moved sharply" threshold needs a numeric default for rollout; the right value is unknown until shadow-mode data from this repo's own rotation is available, and should be revisited after the first few weeks of use.
+- **Grading latency.** The grader dispatch in F2 is detached and runs after `concludeRun()`'s transaction commits, so grading never holds up the graded run's own conclusion; but a run's grade, and any routing signal derived from it, lags the run itself by however long the grader takes to run and drain.
+- **Same-runtime skip.** When every usable grader candidate shares the graded run's runtime, F2 skips grading (`no_other_runtime`) rather than grading on the same runtime. A setup with only one usable grader runtime will accumulate `skipped` jobs and under-grade; this is counted in Outcome 1's exclusion total but is a real coverage gap worth watching.
+- **Worktree vs. main-store grading.** Every worktree in this repo reads and writes the main checkout's `.maestro/maestro.db` (`src/config/load.ts:190-193`), so the `grades` table and its 7-day window are shared across worktrees, not split per worktree; this is deliberate so the window stays coherent, but it means grading activity in one worktree affects GPA read anywhere.
+- **Last-attempt attribution.** A run that fell back through `after()` ran on more than one model; F2 grades and attributes the whole run to its last attempt only. Earlier attempts of that run are not separately graded and do not enter any model's GPA, which slightly understates how often an earlier, discarded model was tried.
+- **Feedback-loop mitigation is the four reweighting rules, not shadow mode alone.** The concept's risk of a demoted model being unable to recover, or weights swinging week to week, is mitigated specifically by the 5% floor, the 10-point daily step cap, the 10%-until-10-grades probation, and the 20-graded-runs/7-day gate (F7) — not by shadow mode or the agreement metric, which address noisy grading and trust, not feedback loops. Whether these four are enough can only be judged after running shadow mode, then reweighting, in this repo for a real period.
+- **API-model GPA that can't move anything.** Under the within-class rule (Out of scope), an API-tier model's GPA is still computed and shown in the report even on roles where a prepaid candidate is always usable, so its share can never move from 0%. This is intentional — it keeps GPA visible for comparison — but a user watching that model's GPA climb may expect it to eventually get more work, and it will not unless the prepaid class becomes unusable.
+- **Per-role rubric text (open).** F1 ships one short, generic rubric for every graded role. Writing a distinct short rubric per role (dev, reviewer, qa, architect, and so on) is left to a later follow-up, informed by real grader output.
+- **Numeric grader-spend cap (open).** F2 excludes grader attempts from rotation usage and reports them separately in `maestro costs`, but sets no numeric ceiling on grader spend or tokens, and no behavior for when one is hit (skip grading that run, or queue it). This needs a decision before wide rollout.
+- **Literal GPA report layout (open).** F4 and F6 specify the data the report must show; the exact CLI/MCP output format — columns, flags, pagination — is left to implementation.
+- **Drift threshold tuning (open).** F5's defaults (GPA move ≥ 0.5, share move ≥ 10 points) are provisional; the right values are unknown until shadow-mode data from this repo's own rotation is available, and should be revisited after the first few weeks of use.
