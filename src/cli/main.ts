@@ -319,17 +319,28 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
     if (v.hook) {
       try {
         const main = findMainCheckout(io.cwd);
-        if (!inMainCheckout(io.cwd, main)) return OK;
-        const report = configureCheck(io.cwd);
-        if (report.block === "current" && !report.conflicts.length) return OK;
-        const line = hookLine(report);
-        json(io, { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: line }, systemMessage: line });
+        const inMain = inMainCheckout(io.cwd, main);
+        // Refresh GitHub merge-queue detection on every session start, even from a worktree;
+        // only the AGENTS.md instruction-block nag stays gated to the main checkout. Skip the
+        // network when the cache is fresh enough (an explicit `configure check`/`configure_check`
+        // never skips it).
+        const report = configureCheck(io.cwd, io.env, undefined, { maxDetectionAgeMs: 15 * 60 * 1000 });
+        const lines: string[] = [];
+        if (inMain && !(report.block === "current" && !report.conflicts.length)) lines.push(hookLine(report));
+        lines.push(...report.featureWarnings);
+        if (lines.length) {
+          const line = lines.join("\n");
+          json(io, { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: line }, systemMessage: line });
+        }
       } catch { /* Hooks must stay silent on configuration and filesystem errors. */ }
       return OK;
     }
-    const report = configureCheck(io.cwd);
+    const report = configureCheck(io.cwd, io.env);
     if (v.json) json(io, report);
-    else io.stdout.write(`${report.file}: ${report.block}; ${report.missing.length} missing rules, ${report.removed.length} removed rules, ${report.conflicts.length} conflicts\n`);
+    else {
+      io.stdout.write(`${report.file}: ${report.block}; ${report.missing.length} missing rules, ${report.removed.length} removed rules, ${report.conflicts.length} conflicts\n`);
+      for (const warning of report.featureWarnings) io.stdout.write(`maestro: ${warning}\n`);
+    }
     return OK;
   }
 

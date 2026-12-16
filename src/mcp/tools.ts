@@ -162,7 +162,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
     }) as typeof server.registerTool;
   }
 
-  server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
+  server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd, getCtx().env)));
 
   server.registerTool("feature_resolve", { description: "Resolve a PRD or feature reference.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => featureResolve(cwd, getCtx().env, a.ref)));
   server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string(), report_to: z.string().optional().describe("Claude session name of the session that started this work") }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref, ...(a.report_to !== undefined ? { reportTo: a.report_to } : {}) })));

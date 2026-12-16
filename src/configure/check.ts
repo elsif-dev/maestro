@@ -15,6 +15,8 @@ export type Report = {
   removed: { id: string }[];
   conflicts: Conflict[];
   proposed: string;
+  /** Only `configureCheck` (surface.ts) computes real warnings here; `checkFile`/`checkInstructions` always report none. */
+  featureWarnings: string[];
 };
 
 export function resolveTarget(input: { agents: string | null; claude: string | null }): { file: FileName; text: string | null } {
@@ -67,5 +69,5 @@ export function checkInstructions(input: { text: string | null; facts: Facts; fi
     proposed = kept.trimEnd() + "\n\n" + expected.text;
   }
   if (!proposed.endsWith("\n")) proposed += "\n";
-  return { file, block, stamp, edited, missing, removed, conflicts: lint(text, facts), proposed };
+  return { file, block, stamp, edited, missing, removed, conflicts: lint(text, facts), proposed, featureWarnings: [] };
 }

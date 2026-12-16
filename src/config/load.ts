@@ -10,6 +10,7 @@ import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { leaseCapacity } from "./home.ts";
 import { expand } from "./candidates.ts";
 import { findCheckouts } from "./checkout.ts";
+import { FEATURE_REGISTRY, resolveFeatures, type DetectionFacts } from "./features.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import { normalizeWeights } from "./pools.ts";
 import {
@@ -25,6 +26,8 @@ import {
   type Role,
   type Tier,
 } from "./schema.ts";
+import { repoFromRemote } from "../tracker/repo.ts";
+import { git } from "../worktree/worktree.ts";
 
 type Obj = Record<string, any>;
 const COMMITTED = "config.yml";
@@ -101,6 +104,7 @@ function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): st
     return local[head as string] !== undefined ? LOCAL_FILE : COMMITTED;
   }
   if (head === "workflow") return local.workflow && (key === undefined || Object.hasOwn(local.workflow, key)) ? LOCAL_FILE : COMMITTED;
+  if (head === "features") return local.features && (key === undefined || Object.hasOwn(local.features, key)) ? LOCAL_FILE : COMMITTED;
   if (head === "tiers" && typeof key === "number") {
     const name = merged.tiers?.[key]?.name;
     return (local.tiers ?? []).some((t: Obj) => t.name === name) ? LOCAL_FILE : COMMITTED;
@@ -182,6 +186,43 @@ function defaultPortRange(data: Obj, value: string | undefined): void {
   if (lo < 1024 || lo >= hi || hi > 65535) throw new ConfigError([`MAESTRO_PORTS_RANGE ${value}: range must satisfy 1024 <= lo < hi <= 65535`]);
   if ((hi - lo + 1) % block !== 0) throw new ConfigError([`MAESTRO_PORTS_RANGE ${value}: range size must be a multiple of block (${block})`]);
   data.ports = { ...ports, range: [lo, hi] };
+}
+
+export type DetectionCache = { repo: string; detected: boolean; note: string; checked_at: number };
+
+export function mergeQueueDetectCachePath(mainCheckout: string): string {
+  return join(mainCheckout, ".maestro", "merge-queue-detect.json");
+}
+
+/** `git`/`execFileSync` want a plain string env; config loads carry `process.env`-shaped ones. */
+export function toStringEnv(env: Record<string, string | undefined>): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined));
+}
+
+/**
+ * The same rule as `pr/repo.ts`'s `resolveRepo` (the configured repo, else `origin`'s remote),
+ * but never throws: shared so the detection cache's key and `configureCheck`'s probe target
+ * always agree. A missing repo and a missing/unreadable `origin` remote both mean "no detection".
+ */
+export function mergeQueueDetectionRepo(issueTracker: Config["issue_tracker"], mainCheckout: string, env: Record<string, string | undefined>): string | undefined {
+  if (issueTracker?.kind === "github" && issueTracker.repo) return issueTracker.repo;
+  try {
+    return repoFromRemote(git(mainCheckout, toStringEnv(env), "remote", "get-url", "origin")) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads the gitignored detection cache (`configureCheck` writes it); a mismatched repo or unreadable file means no detection. */
+function readMergeQueueDetectionFacts(mainCheckout: string, repo: string | undefined): DetectionFacts {
+  if (!repo) return {};
+  try {
+    const raw = JSON.parse(readFileSync(mergeQueueDetectCachePath(mainCheckout), "utf8")) as Partial<DetectionCache>;
+    if (raw.repo !== repo || typeof raw.detected !== "boolean") return {};
+    return raw.detected ? { merge_queue: { value: false, note: String(raw.note ?? "") } } : {};
+  } catch {
+    return {};
+  }
 }
 
 export function loadConfig(cwd: string, env: Record<string, string | undefined> = process.env): Config {
@@ -275,6 +316,12 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     }
     roles[name] = role;
   }
+  const committedFeatures = (committed.data.features ?? {}) as Partial<Record<string, boolean>>;
+  const localFeatures = (local?.features ?? {}) as Partial<Record<string, boolean>>;
+  const detectionRepo = mergeQueueDetectionRepo(final.issue_tracker, mainCheckout, env);
+  const facts = readMergeQueueDetectionFacts(mainCheckout, detectionRepo);
+  const features = resolveFeatures(FEATURE_REGISTRY, committedFeatures, localFeatures, facts);
+  const featureFlags = Object.fromEntries(features.map((f) => [f.name, f.value]));
   const cfg: Config = {
     version: 1,
     open: final.open,
@@ -292,6 +339,8 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     weights,
     roles,
     workflow: final.workflow,
+    features,
+    featureFlags,
     codexHome: process.env.CODEX_HOME || (homedir() ? join(homedir(), ".codex") : undefined),
     mainCheckout,
     dir,

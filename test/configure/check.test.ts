@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { factsFor } from "../../src/configure/facts.ts";
 import { renderBlock } from "../../src/configure/render.ts";
@@ -153,16 +154,17 @@ test("lint skips prohibitions and historical references", () => {
 
 // --- S11/S12: GitHub-native merge-queue detection (T505) ---
 //
-// `configureCheck` is planned to become `configureCheck(cwd, env, bin?)`, calling a new
-// synchronous `detectMergeQueue` that shells out to `gh api` for the default branch's
-// branch protection and, failing that, the repo's rulesets, looking for a merge_queue rule.
-// `Report` gains `featureWarnings: string[]`. None of that exists yet, so these tests are
-// expected to fail against today's `configureCheck(cwd): Report` (extra args ignored,
-// `featureWarnings` undefined) rather than crash on import — the fake `gh` binary below is
-// shaped to this task's own assumed `gh api` contract (plain "protection"/"rulesets" path
-// substrings, a custom `merge_queue_enabled` flag on the protection response and a `rules`
-// array with `{type:"merge_queue"}` on ruleset entries); Task 2's real implementation may use
-// a different concrete GitHub response shape, in which case these fixtures should move with it.
+// Classic REST branch protection exposes no merge-queue field, so `detectMergeQueue`
+// (src/configure/merge-queue-detect.ts) runs two separate, independent probes and treats
+// either as sufficient:
+//   (a) `gh api repos/<repo>/rules/branches/<default>` — the branch-rules endpoint, which
+//       returns a JSON array of active rules; detected when any element has
+//       `type === "merge_queue"`. This covers a repository ruleset's merge-queue rule.
+//   (b) `gh api graphql -f query=...{repository{mergeQueue(branch:...){id}}}` — detected
+//       when `data.repository.mergeQueue` is non-null. This covers a classic protected
+//       branch's merge queue (no REST equivalent exists).
+// Both call sites keep their `protectionHasMergeQueue`/`rulesetHasMergeQueue` names from the
+// original draft since the semantics map one-to-one onto the two real probes above.
 const MQ_CONFIG = `${BASE}issue_tracker:\n  kind: github\n  repo: o/r\n`;
 
 type MqGhState = { protectionHasMergeQueue: boolean; rulesetHasMergeQueue: boolean };
@@ -177,18 +179,19 @@ const fs = require('node:fs');
 const statePath = ${JSON.stringify(statePath)};
 const s = JSON.parse(fs.readFileSync(statePath, 'utf8'));
 const argv = process.argv.slice(2);
-const path = argv.find(a => a.startsWith('repos/'));
 function respond(value, status) { if (value !== undefined) process.stdout.write(JSON.stringify(value) + '\n'); process.exitCode = status || 0; }
-if (argv[0] !== 'api' || !path) { process.stderr.write('gh: Not Found (HTTP 404)\n'); process.exitCode = 1; }
-else if (/^repos\/[^/]+\/[^/]+$/.test(path)) respond({ default_branch: 'main' });
-else if (path.includes('/protection')) {
-  if (s.protectionHasMergeQueue) respond({ required_status_checks: {}, merge_queue_enabled: true });
+if (argv[0] !== 'api') { process.stderr.write('gh: unknown command\n'); process.exitCode = 1; }
+else if (argv.includes('graphql')) {
+  respond({ data: { repository: { mergeQueue: s.protectionHasMergeQueue ? { id: 'MQ_kg' } : null } } });
+} else {
+  const path = argv.find(a => a.startsWith('repos/'));
+  if (!path) { process.stderr.write('gh: Not Found (HTTP 404)\n'); process.exitCode = 1; }
+  else if (/^repos\/[^/]+\/[^/]+$/.test(path)) respond({ default_branch: 'main' });
+  else if (path.includes('/rules/branches/')) {
+    respond(s.rulesetHasMergeQueue ? [{ type: 'merge_queue' }] : []);
+  }
   else { process.stderr.write('gh: Not Found (HTTP 404)\n'); process.exitCode = 1; }
 }
-else if (path.includes('/rulesets')) {
-  respond(s.rulesetHasMergeQueue ? [{ id: 1, rules: [{ type: 'merge_queue' }] }] : []);
-}
-else { process.stderr.write('gh: Not Found (HTTP 404)\n'); process.exitCode = 1; }
 `;
   writeFileSync(bin, script);
   chmodSync(bin, 0o755);
@@ -207,23 +210,37 @@ function mqFixture(t: { after: (fn: () => void) => void }, init: MqGhState) {
 test("S11: branch-protection merge_queue rule auto-detects merge_queue off, no real gh/network call", (t) => {
   const { cwd, env, fake } = mqFixture(t, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
   configureCheck(cwd, env, fake.bin);
-  const cfg = loadConfig(cwd, env) as Config & { featureFlags?: Record<string, boolean>; features?: { name: string; value: boolean; source: string; note?: string }[] };
-  assert.equal(cfg.featureFlags?.merge_queue, false);
-  assert.equal(cfg.features?.find((f) => f.name === "merge_queue")?.source, "auto-detected");
+  const cfg = loadConfig(cwd, env);
+  assert.equal(cfg.featureFlags.merge_queue, false);
+  assert.equal(cfg.features.find((f) => f.name === "merge_queue")?.source, "auto-detected");
 });
 
 test("S11: ruleset merge_queue rule (no branch-protection rule) also auto-detects merge_queue off", (t) => {
   const { cwd, env, fake } = mqFixture(t, { protectionHasMergeQueue: false, rulesetHasMergeQueue: true });
   configureCheck(cwd, env, fake.bin);
-  const cfg = loadConfig(cwd, env) as Config & { featureFlags?: Record<string, boolean> };
-  assert.equal(cfg.featureFlags?.merge_queue, false);
+  const cfg = loadConfig(cwd, env);
+  assert.equal(cfg.featureFlags.merge_queue, false);
+  assert.equal(cfg.features.find((f) => f.name === "merge_queue")?.source, "auto-detected");
 });
 
 test("S11: neither branch protection nor rulesets mention merge_queue leaves the configured/default value alone", (t) => {
   const { cwd, env, fake } = mqFixture(t, { protectionHasMergeQueue: false, rulesetHasMergeQueue: false });
   configureCheck(cwd, env, fake.bin);
-  const cfg = loadConfig(cwd, env) as Config & { featureFlags?: Record<string, boolean> };
-  assert.equal(cfg.featureFlags?.merge_queue, true);
+  const cfg = loadConfig(cwd, env);
+  assert.equal(cfg.featureFlags.merge_queue, true);
+});
+
+test("S11: the detection cache key follows the same repo rule as resolveRepo — issue_tracker.repo, else the origin remote", (t) => {
+  const cwd = repoWith(BASE);
+  execFileSync("git", ["-C", cwd, "remote", "add", "origin", "https://github.com/o/r.git"]);
+  const ghDir = tempDir("mq-detect-gh-");
+  t.after(() => rmSync(ghDir, { recursive: true, force: true }));
+  const fake = fakeMergeQueueGh(ghDir, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
+  const env = { PATH: process.env.PATH ?? "" };
+  configureCheck(cwd, env, fake.bin);
+  const cache = JSON.parse(readFileSync(join(cwd, ".maestro", "merge-queue-detect.json"), "utf8"));
+  assert.equal(cache.repo, "o/r");
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
 });
 
 test("S12: explicit features.merge_queue:true plus a detected native queue warns of both being active", (t) => {
@@ -232,43 +249,136 @@ test("S12: explicit features.merge_queue:true plus a detected native queue warns
   t.after(() => rmSync(ghDir, { recursive: true, force: true }));
   const fake = fakeMergeQueueGh(ghDir, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
   const env = { PATH: process.env.PATH ?? "" };
-  const report = configureCheck(cwd, env, fake.bin) as ReturnType<typeof configureCheck> & { featureWarnings?: string[] };
-  assert.ok(report.featureWarnings?.some((w) => /both active|both.*on/i.test(w)), JSON.stringify(report.featureWarnings));
+  const report = configureCheck(cwd, env, fake.bin);
+  assert.ok(report.featureWarnings.some((w) => /both active|both.*on/i.test(w)), JSON.stringify(report.featureWarnings));
 });
 
 test("S12: no warning when merge_queue is left at its auto-detected-off value, or GitHub's queue is absent", (t) => {
   const { cwd: offCwd, env, fake: offFake } = mqFixture(t, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
-  const autoOffReport = configureCheck(offCwd, env, offFake.bin) as ReturnType<typeof configureCheck> & { featureWarnings?: string[] };
-  assert.deepEqual(autoOffReport.featureWarnings ?? [], []);
+  const autoOffReport = configureCheck(offCwd, env, offFake.bin);
+  assert.deepEqual(autoOffReport.featureWarnings, []);
 
   const explicitFalseCwd = repoWith(`${MQ_CONFIG}features:\n  merge_queue: false\n`);
   const ghDir2 = tempDir("mq-detect-gh-");
   t.after(() => rmSync(ghDir2, { recursive: true, force: true }));
   const fake2 = fakeMergeQueueGh(ghDir2, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
-  const explicitFalseReport = configureCheck(explicitFalseCwd, env, fake2.bin) as ReturnType<typeof configureCheck> & { featureWarnings?: string[] };
-  assert.deepEqual(explicitFalseReport.featureWarnings ?? [], []);
+  const explicitFalseReport = configureCheck(explicitFalseCwd, env, fake2.bin);
+  assert.deepEqual(explicitFalseReport.featureWarnings, []);
 
   const noDetectionCwd = repoWith(`${MQ_CONFIG}features:\n  merge_queue: true\n`);
   const ghDir3 = tempDir("mq-detect-gh-");
   t.after(() => rmSync(ghDir3, { recursive: true, force: true }));
   const fake3 = fakeMergeQueueGh(ghDir3, { protectionHasMergeQueue: false, rulesetHasMergeQueue: false });
-  const noDetectionReport = configureCheck(noDetectionCwd, env, fake3.bin) as ReturnType<typeof configureCheck> & { featureWarnings?: string[] };
-  assert.deepEqual(noDetectionReport.featureWarnings ?? [], []);
+  const noDetectionReport = configureCheck(noDetectionCwd, env, fake3.bin);
+  assert.deepEqual(noDetectionReport.featureWarnings, []);
 });
 
 test("S12: configure_check re-detects every run, flagging a stale auto-detected value when GitHub's queue is added or removed later", (t) => {
   const { cwd, env, fake } = mqFixture(t, { protectionHasMergeQueue: false, rulesetHasMergeQueue: false });
 
-  const beforeDetection = configureCheck(cwd, env, fake.bin) as ReturnType<typeof configureCheck> & { featureWarnings?: string[] };
-  assert.deepEqual(beforeDetection.featureWarnings ?? [], []);
-  assert.equal((loadConfig(cwd, env) as Config & { featureFlags?: Record<string, boolean> }).featureFlags?.merge_queue, true);
+  const beforeDetection = configureCheck(cwd, env, fake.bin);
+  assert.deepEqual(beforeDetection.featureWarnings, []);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, true);
 
   fake.set({ protectionHasMergeQueue: true });
   configureCheck(cwd, env, fake.bin);
-  assert.equal((loadConfig(cwd, env) as Config & { featureFlags?: Record<string, boolean> }).featureFlags?.merge_queue, false);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
 
   fake.set({ protectionHasMergeQueue: false });
-  const afterRemoval = configureCheck(cwd, env, fake.bin) as ReturnType<typeof configureCheck> & { featureWarnings?: string[] };
-  assert.ok(afterRemoval.featureWarnings?.some((w) => /stale/i.test(w)), JSON.stringify(afterRemoval.featureWarnings));
-  assert.equal((loadConfig(cwd, env) as Config & { featureFlags?: Record<string, boolean> }).featureFlags?.merge_queue, true);
+  const afterRemoval = configureCheck(cwd, env, fake.bin);
+  assert.ok(afterRemoval.featureWarnings.some((w) => /stale/i.test(w)), JSON.stringify(afterRemoval.featureWarnings));
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, true);
+});
+
+test("S12: an explicit features.merge_queue override is never flagged stale when detection clears", (t) => {
+  const cwd = repoWith(`${MQ_CONFIG}features:\n  merge_queue: false\n`);
+  const ghDir = tempDir("mq-detect-gh-");
+  t.after(() => rmSync(ghDir, { recursive: true, force: true }));
+  const fake = fakeMergeQueueGh(ghDir, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
+  const env = { PATH: process.env.PATH ?? "" };
+
+  configureCheck(cwd, env, fake.bin);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
+
+  fake.set({ protectionHasMergeQueue: false });
+  const report = configureCheck(cwd, env, fake.bin);
+  assert.deepEqual(report.featureWarnings, []);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
+});
+
+test("S12: a gh error leaves the previous cached result and cache file untouched, and warns instead of a stale flag", (t) => {
+  const { cwd, env, fake } = mqFixture(t, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
+  configureCheck(cwd, env, fake.bin);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
+  const cachePath = join(cwd, ".maestro", "merge-queue-detect.json");
+  const cacheBefore = readFileSync(cachePath, "utf8");
+
+  const brokenGhDir = tempDir("mq-detect-gh-broken-");
+  t.after(() => rmSync(brokenGhDir, { recursive: true, force: true }));
+  const brokenBin = join(brokenGhDir, "gh");
+  writeFileSync(brokenBin, "#!/usr/bin/env node\nprocess.stderr.write('gh: network unreachable\\n');\nprocess.exitCode = 1;\n");
+  chmodSync(brokenBin, 0o755);
+
+  const report = configureCheck(cwd, env, brokenBin);
+  assert.ok(report.featureWarnings.some((w) => /detection failed/i.test(w)), JSON.stringify(report.featureWarnings));
+  assert.ok(!report.featureWarnings.some((w) => /stale/i.test(w)), JSON.stringify(report.featureWarnings));
+  assert.equal(readFileSync(cachePath, "utf8"), cacheBefore);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
+});
+
+test("S12: a gh error with no prior cache says there is no cached result, not that the previous result applies", (t) => {
+  const cwd = repoWith(MQ_CONFIG);
+  const brokenGhDir = tempDir("mq-detect-gh-broken-");
+  t.after(() => rmSync(brokenGhDir, { recursive: true, force: true }));
+  const brokenBin = join(brokenGhDir, "gh");
+  writeFileSync(brokenBin, "#!/usr/bin/env node\nprocess.stderr.write('gh: network unreachable\\n');\nprocess.exitCode = 1;\n");
+  chmodSync(brokenBin, 0o755);
+  const env = { PATH: process.env.PATH ?? "" };
+
+  const report = configureCheck(cwd, env, brokenBin);
+  assert.ok(report.featureWarnings.some((w) => /no cached result/i.test(w)), JSON.stringify(report.featureWarnings));
+  assert.ok(!report.featureWarnings.some((w) => /previous result still applies/i.test(w)), JSON.stringify(report.featureWarnings));
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, true);
+});
+
+test("S11: a graphql repository response missing the mergeQueue key is inconclusive (error), not absent", (t) => {
+  const cwd = repoWith(MQ_CONFIG);
+  const ghDir = tempDir("mq-detect-gh-malformed-");
+  t.after(() => rmSync(ghDir, { recursive: true, force: true }));
+  const bin = join(ghDir, "gh");
+  const script = String.raw`#!/usr/bin/env node
+const argv = process.argv.slice(2);
+function respond(value) { process.stdout.write(JSON.stringify(value) + '\n'); }
+if (argv[0] !== 'api') { process.stderr.write('gh: unknown command\n'); process.exitCode = 1; }
+else if (argv.includes('graphql')) respond({ data: { repository: {} } });
+else {
+  const path = argv.find(a => a.startsWith('repos/'));
+  if (/^repos\/[^/]+\/[^/]+$/.test(path)) respond({ default_branch: 'main' });
+  else if (path.includes('/rules/branches/')) respond([]);
+  else { process.stderr.write('gh: Not Found (HTTP 404)\n'); process.exitCode = 1; }
+}
+`;
+  writeFileSync(bin, script);
+  chmodSync(bin, 0o755);
+  const env = { PATH: process.env.PATH ?? "" };
+
+  const report = configureCheck(cwd, env, bin);
+  assert.ok(report.featureWarnings.some((w) => /detection failed/i.test(w)), JSON.stringify(report.featureWarnings));
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, true);
+});
+
+test("--hook-style cache skip: a fresh cache within maxDetectionAgeMs skips the gh probe entirely", (t) => {
+  const { cwd, env, fake } = mqFixture(t, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false });
+  configureCheck(cwd, env, fake.bin);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
+
+  const brokenGhDir = tempDir("mq-detect-gh-broken-");
+  t.after(() => rmSync(brokenGhDir, { recursive: true, force: true }));
+  const brokenBin = join(brokenGhDir, "gh");
+  writeFileSync(brokenBin, "#!/usr/bin/env node\nprocess.stderr.write('must not be called\\n');\nprocess.exitCode = 1;\n");
+  chmodSync(brokenBin, 0o755);
+
+  const report = configureCheck(cwd, env, brokenBin, { maxDetectionAgeMs: 15 * 60 * 1000 });
+  assert.deepEqual(report.featureWarnings, []);
+  assert.equal(loadConfig(cwd, env).featureFlags.merge_queue, false);
 });

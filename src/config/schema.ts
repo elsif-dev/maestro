@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { MuxName } from "../mux/mux.ts";
 import { expand, parseEntry } from "./candidates.ts";
+import type { FeatureResolution } from "./features.ts";
 import { normalizeWeights } from "./pools.ts";
 
 /** `"watch"` is the internal `_pr-poll` runtime: reserved, never selectable via config (see `RUNTIMES`). */
@@ -77,6 +78,10 @@ export type Config = {
   configSource?: string;
   /** Files the load read (config, local config, role prompts) and their mtimes then; -1 when absent. */
   sources?: Record<string, number>;
+  /** `resolveFeatures`'s output, in registry order; `features_list`/`maestro features` read this. */
+  features: FeatureResolution[];
+  /** `Object.fromEntries(features.map(f => [f.name, f.value]))`, for call sites that just need a boolean. */
+  featureFlags: Record<string, boolean>;
 };
 
 export class ConfigError extends Error {
@@ -315,6 +320,10 @@ const MergeQueueConfigSchema = z.strictObject({
   eta_fallback_s: z.number(ETA_FALLBACK_MSG).int(ETA_FALLBACK_MSG).min(1, ETA_FALLBACK_MSG).default(1080),
 }).default({ batch_size: 4, eta_fallback_s: 1080 });
 const PortNumber = z.number("must be a port number").int("must be an integer port").min(1, "port must be between 1 and 65535").max(65535, "port must be between 1 and 65535");
+const FeaturesSchema = z.strictObject({
+  merge_queue: z.boolean(BOOL_MSG).optional(),
+  auto_merge: z.boolean(BOOL_MSG).optional(),
+});
 
 /** The `ports.range` used when config.yml sets none and MAESTRO_PORTS_RANGE is unset. */
 export const DEFAULT_PORT_RANGE: [number, number] = [20000, 29999];
@@ -345,6 +354,7 @@ export const ConfigSchema = z
     roles: z.record(RoleKey, RoleSchema).default({}),
     billing: BillingSchema.optional(),
     workflow: Workflow.default(() => ({ test_command: "npm test", lease_hook: "deny" as const, auto_approve: [] })),
+    features: FeaturesSchema.optional(),
   })
   .superRefine((c, ctx) => {
     const [lo, hi] = c.ports.range;
@@ -451,6 +461,7 @@ export const LocalConfigSchema = z.strictObject({
   roles: z.record(RoleKey, RoleObject.partial()).optional(),
   billing: BillingSchema.optional(),
   workflow: Workflow.partial().optional(),
+  features: FeaturesSchema.partial().optional(),
   lease_max_wait_s: z.number().int().positive().optional(),
 });
 
