@@ -1793,6 +1793,65 @@ test("#426: queueDequeue throws when a pending removal leaves the entry in place
   assert.equal(f.p.store.mergeQueue.get(other.id)?.state, "integrating");
 });
 
+// --- T505 S3/S9: features.merge_queue disable guard and promoteIfMerged re-kick ---
+
+function withFeatureFlags(f: ReturnType<typeof fixture>, flags: Partial<Record<"merge_queue" | "auto_merge", boolean>>) {
+  (f.ctx.cfg as unknown as { featureFlags: Record<string, boolean> }).featureFlags = { merge_queue: true, auto_merge: true, ...flags };
+  return f.ctx;
+}
+
+test("T505 S3: queueEnqueue returns disabled+next_step and never touches the store when features.merge_queue is false", async t => {
+  const f = fixture(t);
+  seedPr(f, 1);
+  const ctx = withFeatureFlags(f, { merge_queue: false });
+  const before = f.p.store.mergeQueue.list({ all: true });
+  const result = await queueEnqueue(ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin }) as unknown as { disabled?: true; next_step?: string };
+  assert.equal(result.disabled, true);
+  assert.equal(typeof result.next_step, "string");
+  assert.deepEqual(f.p.store.mergeQueue.list({ all: true }), before, "a disabled enqueue must not insert or claim anything");
+  assert.equal(f.p.store.mergeQueue.lock(), undefined, "a disabled enqueue must never claim the driver lock");
+});
+
+test("T505 S3: queueDequeue returns disabled+next_step and leaves the entry untouched when features.merge_queue is false", async t => {
+  const f = fixture(t);
+  seedPr(f, 2);
+  const entry = f.p.store.mergeQueue.insert({ pr: 2, branch: "b2", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  const ctx = withFeatureFlags(f, { merge_queue: false });
+  const result = await queueDequeue(ctx, { cwd: f.p.root, bin: f.fake.bin }) as unknown as { disabled?: true; next_step?: string };
+  assert.equal(result.disabled, true);
+  assert.equal(typeof result.next_step, "string");
+  assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "queued", "a disabled dequeue must not change entry state");
+});
+
+test("T505 S3: queueWait returns disabled+next_step without sleeping or claiming the lock when features.merge_queue is false", async t => {
+  const f = fixture(t);
+  f.p.store.mergeQueue.insert({ pr: 3, branch: "b3", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  withFeatureFlags(f, { merge_queue: false });
+  const waited = await queueWait(f, 3, 30);
+  assert.equal((waited as unknown as { disabled?: true }).disabled, true);
+  assert.equal(typeof (waited as unknown as { next_step?: string }).next_step, "string");
+  assert.equal(f.p.store.mergeQueue.lock(), undefined);
+});
+
+test("T505 S9 case 4: promoteIfMerged transitions to merged, closes the batch, and re-kicks a blocked queued entry", async t => {
+  const f = fixture(t);
+  const awaiting = f.p.store.mergeQueue.insert({ pr: 9, branch: "b9", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as QueueState, updated_at: 1 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [awaiting.id], at: 2 });
+  const blocked = f.p.store.mergeQueue.insert({ pr: 10, branch: "b10", worktree: f.p.root, report_to: "owner", enqueued_at: 3, state: "queued", updated_at: 3 });
+  seedPr(f, 9);
+  f.fake.set({ pulls: [...(f.fake.state().pulls ?? []), { number: 9, head: "b9", base: "main", title: "t", body: "", state: "closed", merged: true, sha: "merge-sha-9", labels: [] }] });
+
+  const promoteIfMerged = (queueOps as unknown as { promoteIfMerged?: (ctx: typeof f.ctx, entry: QueueEntry) => Promise<QueueEntry> }).promoteIfMerged;
+  assert.equal(typeof promoteIfMerged, "function", "T505 promoteIfMerged is not implemented");
+  const promoted = await promoteIfMerged!(f.ctx, f.p.store.mergeQueue.get(awaiting.id)!);
+  assert.equal(promoted.state, "merged");
+  assert.equal(promoted.merge_sha, "merge-sha-9");
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id }), undefined, "the entry's batch must be closed via closeTerminal once it promotes");
+  const lock = f.p.store.mergeQueue.lock();
+  assert.ok(lock && lock.state !== undefined && !("stalled_reason" in lock && lock.stalled_reason), "the driver must be re-kicked, not refused by a stale stalled_reason");
+  assert.equal(f.p.store.mergeQueue.get(blocked.id)?.state, "queued", "the blocked entry itself is not claimed by promoteIfMerged directly");
+});
+
 test("#426: a refused batch dequeue names the refusal reason", async t => {
   const f = fixture(t);
   seedPr(f, 4266);

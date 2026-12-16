@@ -253,6 +253,58 @@ test("tools list includes the five merge_queue tools", async () => {
   }
 });
 
+test("S3: queue tools return a disabled result and touch no driver/store state when features.merge_queue is false", async () => {
+  const p = makeProject(CONFIG + "features: {merge_queue: false}\n");
+  commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const beforeLock = p.store.mergeQueue.lock();
+    assert.equal(beforeLock, null, "no driver lock should exist before any disabled call");
+
+    const enqueue = await c.call("merge_queue_enqueue", { report_to: "owner" });
+    assert.equal(enqueue.structuredContent?.disabled, true, JSON.stringify(enqueue));
+    assert.equal(typeof enqueue.structuredContent?.next_step, "string");
+    assert.equal(p.store.mergeQueue.lock(), null, "merge_queue_enqueue must not claim the driver lock while disabled");
+    assert.deepEqual(p.store.mergeQueue.list({}), [], "merge_queue_enqueue must not insert a queue entry while disabled");
+
+    const status_ = await c.call("merge_queue_status", {});
+    assert.equal(status_.structuredContent?.disabled, true, JSON.stringify(status_));
+    assert.equal(typeof status_.structuredContent?.next_step, "string");
+
+    const resume = await c.call("merge_queue_resume", {});
+    assert.equal(resume.structuredContent?.disabled, true, JSON.stringify(resume));
+    assert.equal(typeof resume.structuredContent?.next_step, "string");
+    assert.equal(p.store.mergeQueue.lock(), null, "merge_queue_resume must not start a driver while disabled");
+
+    const wait = await c.call("merge_queue_wait", { pr: 1 });
+    assert.equal(wait.structuredContent?.disabled, true, JSON.stringify(wait));
+    assert.equal(typeof wait.structuredContent?.next_step, "string");
+
+    const dequeue = await c.call("merge_queue_dequeue", { pr: 1 });
+    assert.equal(dequeue.structuredContent?.disabled, true, JSON.stringify(dequeue));
+    assert.equal(typeof dequeue.structuredContent?.next_step, "string");
+    assert.equal(p.store.mergeQueue.lock(), null, "merge_queue_dequeue must not touch the driver lock while disabled");
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("S15: features_list tool is registered, takes no required args, and lists merge_queue/auto_merge", async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request("tools/list", {});
+    const tool = listed.result.tools.find((t: { name: string }) => t.name === "features_list");
+    assert.ok(tool, "features_list tool is not registered");
+    assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}), []);
+    const result = await c.call("features_list", {});
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.ok(Array.isArray(result.structuredContent?.features), JSON.stringify(result));
+    const byName = Object.fromEntries((result.structuredContent.features as { name: string; value: boolean; source: string }[]).map((f) => [f.name, f]));
+    assert.deepEqual(byName.merge_queue, { name: "merge_queue", value: true, source: "default" });
+    assert.deepEqual(byName.auto_merge, { name: "auto_merge", value: true, source: "default" });
+  } finally { await c.close(); }
+});
+
 test('open_page tool advertises every target and rejects conflicting targets', async () => {
   const c = new Client(makeProject());
   try {

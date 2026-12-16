@@ -339,6 +339,20 @@ async function maestroWithPorts(p: Project, args: string[], cwd = p.root, openDe
   return { code, stdout, stderr, json };
 }
 
+test("S15: maestro features lists every registered toggle with value, source and json round-trip", async () => {
+  const p = makeProject();
+  const text = await maestroWithPorts(p, ["features"]);
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, /merge_queue:\s*on\s*\(default\)/);
+  assert.match(text.stdout, /auto_merge:\s*on\s*\(default\)/);
+  const asJson = await maestroWithPorts(p, ["features", "--json"]);
+  assert.equal(asJson.code, 0, asJson.stderr);
+  assert.ok(Array.isArray(asJson.json?.features), JSON.stringify(asJson.json));
+  const byName = Object.fromEntries((asJson.json.features as { name: string; value: boolean; source: string }[]).map(f => [f.name, f]));
+  assert.deepEqual(byName.merge_queue, { name: "merge_queue", value: true, source: "default" });
+  assert.deepEqual(byName.auto_merge, { name: "auto_merge", value: true, source: "default" });
+});
+
 test("CLI context carries an injected port probe", () => {
   const p = makeProject();
   const ctx = buildCtx(p.root, p.ctx().env, "none", freePorts, { mcpDaemon: false });

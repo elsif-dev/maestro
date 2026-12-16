@@ -202,6 +202,35 @@ test("dev role reads stage docs only when the brief names a docs folder; bug fix
   assert.match(dev, /never ask for stage docs/i);
 });
 
+test("S9: merge-queue skill reports ready for human merge then waits with pr_watch until merged", () => {
+  const body = read("merge-queue/SKILL.md");
+  assert.match(body, /awaiting_human_merge/);
+  assert.match(body, /ready for human merge/);
+  assert.match(body, /pr_watch\s*\{until:\s*"merged"\}/);
+});
+
+test("S10: pull-request and pr-merge skills branch on all four merge_queue x auto_merge combinations", () => {
+  for (const skill of ["pull-request", "pr-merge"]) {
+    const body = read(`${skill}/SKILL.md`);
+    assert.match(body, /merge_queue/);
+    assert.match(body, /auto_merge/);
+    assert.match(body, /ready for human merge/, skill);
+    assert.match(body, /pr_watch\s*\{until:\s*"merged"\}/, skill);
+    // Human may force it; the calling agent must never be told to pass the flag itself.
+    assert.match(body, /human[^.\n]*(?:--user-requested|user_requested)/i, skill);
+    assert.doesNotMatch(body, /\bcall(?:s|ing)?\b[^.\n]*pr_merge[^.\n]*user_requested:\s*true/i, skill);
+    assert.doesNotMatch(body, /pass\s+--user-requested/i, skill);
+  }
+});
+
+test("S13: pull-request and pr-merge skills hand off to GitHub's native queue or to a human depending on auto_merge", () => {
+  for (const skill of ["pull-request", "pr-merge"]) {
+    const body = read(`${skill}/SKILL.md`);
+    assert.match(body, /gh pr merge --auto/, skill);
+    assert.match(body, /ready for human merge/, skill);
+  }
+});
+
 test("f8-finish and p6-merge exit through the pull-request finish flow", () => {
   for (const path of ["feature-start/stages/f8-finish.md", "prd/stages/p6-merge.md"]) {
     const body = read(path);

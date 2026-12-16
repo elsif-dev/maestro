@@ -54,6 +54,23 @@ test("kickoff resumes the queue only when queued entries exist", async () => {
   assert.ok(calls.includes("resume"));
 });
 
+test("S6 kickoff never resumes the queue driver when features.merge_queue is false, even with queued entries", async () => {
+  const { ctx, deps, calls } = fixture();
+  ctx.cfg.featureFlags = { merge_queue: false };
+  deps.queueDriver.status = () => ({ entries: [{ state: "queued" }] });
+  const result = await kickoff(deps, ctx);
+  assert.ok(!calls.includes("resume"), "resume must not be called while merge_queue is disabled");
+  assert.equal(result.done, true);
+});
+
+test("S6 kickoff still reopens eligible controllers when features.merge_queue is false", async () => {
+  const { ctx, deps } = fixture();
+  ctx.cfg.featureFlags = { merge_queue: false };
+  const result = await kickoff(deps, ctx);
+  assert.deepEqual(result.reopened.map((x: any) => x.branch), ["feat/absent"]);
+  assert.deepEqual(result.skipped.map((x: any) => x.branch), ["feat/live", "feat/unknown", "feat/ineligible"]);
+});
+
 test("#325: kickoff resumes the queue when a wrap-up stop left an entry in flight", async () => {
   for (const state of ["integrating", "testing", "reviewing", "merging"]) {
     const { ctx, deps, calls } = fixture();

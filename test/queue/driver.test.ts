@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { queueStop, queueWait } from "../../src/queue/ops.ts";
+import { queueDriverConclude, queueStop, queueWait } from "../../src/queue/ops.ts";
 import { DRIVER_STALE_HEARTBEAT_MS, ensureQueueDriver, queueDriverHealth, runQueueDriver } from "../../src/queue/driver.ts";
 import { CONFIG, makeProject, seedFullCohort, type Project } from "../helpers/project.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
@@ -2118,4 +2118,23 @@ test("#426: a new rejection whose checkout fails is retried and stalled in the s
   assert.match(reason, /removal of PR #4272 cannot finish after 3 attempts/);
   assert.match(reason, /not prepared/);
   assert.match(reason, /fix the cause or dequeue the blocking PR/);
+});
+
+test("T505 S9 case 3: queueDriverConclude reaches cleared twice in a row for a solo awaiting_human_merge entry, with no stall and no failure increment", async t => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const ctx = p.ctx();
+  p.store.mergeQueue.insert({ pr: 9301, branch: "b9301", worktree: ctx.cfg.mainCheckout, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as never, updated_at: 1 });
+  p.store.mergeQueue.insert({ pr: 9302, branch: "b9302", worktree: ctx.cfg.mainCheckout, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
+  p.store.mergeQueue.setLock({ driver_id: "driver-9301", generation: 1, run_id: "run-9301", state: "running", heartbeat_at: ctx.now() });
+
+  const first = await queueDriverConclude(ctx, { driverId: "driver-9301", generation: 1, runId: "run-9301" });
+  assert.deepEqual(first, { action: "cleared" }, "a queued row blocked only behind an awaiting_human_merge head must not keep the driver running");
+  const lockAfterFirst = p.store.mergeQueue.lock();
+  assert.equal(lockAfterFirst?.stalled_reason, undefined, "concluding past an awaiting entry must never write a stalled_reason");
+
+  p.store.mergeQueue.setLock({ driver_id: "driver-9301b", generation: lockAfterFirst!.generation!, run_id: "run-9301b", state: "running", heartbeat_at: ctx.now() });
+  const second = await queueDriverConclude(ctx, { driverId: "driver-9301b", generation: lockAfterFirst!.generation!, runId: "run-9301b" });
+  assert.deepEqual(second, { action: "cleared" }, "a second generation with the same unmerged awaiting entry must also clear, not stall");
+  assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined);
 });

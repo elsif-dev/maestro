@@ -1404,3 +1404,44 @@ test("S12 pushAndRecord refuses dirty, local-drift, and remote-drift owners befo
   await assert.rejects(push(nextBase), /local head changed/);
   assert.equal(git(origin, "rev-parse", "refs/heads/feature"), nextPushed);
 });
+
+// --- T505 S9: awaiting_human_merge on a lone auto_merge gate failure ---
+
+function scriptAutoMergeRefusal(x: Fixture, entryIndex = 0) {
+  const entry = x.entries[entryIndex]!;
+  x.f.scriptPrMerge({
+    result: {
+      pr: entry.pr, kind: "backend", url: "", head: `head-${entry.id}`, mergeable: true, merged: false,
+      gates: [{ name: "auto_merge", ok: false, detail: "auto_merge is disabled; hand off to a human to merge" }],
+    },
+    tree: x.trees[entryIndex]!.expected_tree,
+  });
+}
+
+test("T505 S9 case 1: a solo (claimedMemberCount===1) batch's lone auto_merge failure transitions to awaiting_human_merge, never bounced", async t => {
+  const x = fixture(t, 1);
+  scriptAutoMergeRefusal(x);
+  const result = await run(x);
+  assert.deepEqual(result, { kind: "stop", reason: "awaiting_human_merge" },
+    "a solo batch's lone auto_merge gate failure must stop as awaiting_human_merge, not bounce");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "awaiting_human_merge");
+});
+
+test("T505 S9 case 2: an open multi-member batch bounces the head with the auto_merge-specific reason and rebases survivors", async t => {
+  const x = fixture(t, 3, "green");
+  scriptAutoMergeRefusal(x, 0);
+  // the survivors re-test cleanly on the new base once the head is removed
+  scriptDerivedApplies(x);
+  const result = await run(x);
+  assert.notDeepEqual(result, { kind: "stop", reason: "awaiting_human_merge" },
+    "a real multi-member batch must never produce awaiting_human_merge");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason,
+    "auto_merge was disabled while this batch was open; re-enqueue to integrate solo");
+  for (const survivor of x.entries.slice(1)) {
+    const state = x.f.store.mergeQueue.get(survivor.id)?.state;
+    assert.ok(state === "testing" || state === "integrating", `survivor pr ${survivor.pr} must still be integrating, got ${state}`);
+  }
+  const batch = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id });
+  assert.ok(batch, "the batch must not be stranded with a dangling expected_tree");
+});
