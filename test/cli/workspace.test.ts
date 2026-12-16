@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { Writable } from "node:stream";
+import { test } from "node:test";
+import { main } from "../../src/cli/main.ts";
+import { fakeServeHost } from "../helpers/project.ts";
+import { makeWorkspaceFixture, type WorkspaceFixture } from "../helpers/workspace-fixture.ts";
+
+// `maestro workspace <sub>` must work against a brand-new *-workspace directory before it has
+// ever had a .maestro/config.yml of its own — workspace detection is a pre-setup reconnaissance
+// step, not a maestro-project-configured one. No test in this file writes a config.yml anywhere.
+function workspaceEnv(fixture: WorkspaceFixture): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? "", HOME: fixture.root, LANG: "C.UTF-8",
+    MAESTRO_MCP_DAEMON: "off", MAESTRO_SERVE_HOST_PORT: "disabled",
+    GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
+  };
+}
+
+async function runCli(cwd: string, env: Record<string, string>, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  let stdout = ""; let stderr = "";
+  const stream = (write: (s: string) => void) => new Writable({ write(chunk, _enc, done) { write(chunk.toString()); done(); } });
+  const code = await main(args, {
+    cwd, env, ports: { isFree: async () => true }, serveHost: fakeServeHost(),
+    stdout: stream((s) => { stdout += s; }), stderr: stream((s) => { stderr += s; }),
+  });
+  return { code, stdout, stderr };
+}
+
+function lineFor(text: string, path: string): string {
+  const line = text.split("\n").find((l) => l.includes(path));
+  assert.ok(line, `expected a line mentioning ${path} in:\n${text}`);
+  return line!;
+}
+
+const NOT_CONFIGURED = /\bunconfigured\b|\bnot configured\b|\bneeds configuration\b/i;
+
+// S17: `maestro workspace detect` prints a plain report naming every service and its
+// configured state, the skipped non-git child, the proposed order (in order), an explicit
+// no-cycle line, and the docs home; `--json` prints the exact DetectResult shape, including
+// edge reasons and each service's configured flag.
+test("S17 maestro workspace detect prints a plain report and --json prints the DetectResult shape", async () => {
+  const fixture = makeWorkspaceFixture();
+  assert.equal(existsSync(join(fixture.workspace, ".maestro", "config.yml")), false, "no maestro config.yml anywhere in this test");
+  const env = workspaceEnv(fixture);
+
+  const json = await runCli(fixture.workspace, env, ["workspace", "detect", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.deepEqual(parsed.skipped, ["services/notes"]);
+  const byPath = new Map(parsed.services.map((s: { path: string; configured: boolean }) => [s.path, s.configured]));
+  assert.deepEqual(byPath, new Map([
+    ["services/api", true], ["services/web", true], ["services/shared", false], ["services/worker", false],
+  ]));
+  assert.deepEqual(parsed.cycle, []);
+  assert.equal(parsed.docsHome, join(fixture.workspace, "docs"));
+  assert.equal(parsed.controllerCap, 5);
+  assert.equal(parsed.diff, undefined, "no prior workspace.yml means no diff field");
+
+  const webToShared = parsed.edges.find((e: { from: string; to: string; kind: string }) => e.from === "services/web" && e.to === "services/shared" && e.kind === "package");
+  assert.ok(webToShared);
+  assert.match(webToShared.reason, /@acme\/shared/);
+  const workerToShared = parsed.edges.find((e: { from: string; to: string; kind: string }) => e.from === "services/worker" && e.to === "services/shared" && e.kind === "package");
+  assert.ok(workerToShared);
+  assert.match(workerToShared.reason, /@acme\/shared/);
+  const webToApi = parsed.edges.find((e: { from: string; to: string; kind: string }) => e.from === "services/web" && e.to === "services/api" && e.kind === "openapi");
+  assert.ok(webToApi);
+  assert.match(webToApi.reason, /\.\.\/api\/openapi\.yaml/);
+
+  const plain = await runCli(fixture.workspace, env, ["workspace", "detect"]);
+  assert.equal(plain.code, 0, plain.stderr);
+
+  assert.doesNotMatch(lineFor(plain.stdout, "services/api"), NOT_CONFIGURED);
+  assert.doesNotMatch(lineFor(plain.stdout, "services/web"), NOT_CONFIGURED);
+  assert.match(lineFor(plain.stdout, "services/shared"), NOT_CONFIGURED);
+  assert.match(lineFor(plain.stdout, "services/worker"), NOT_CONFIGURED);
+  assert.match(plain.stdout, /services\/notes/);
+  assert.match(plain.stdout, /docs/);
+
+  // Guard against a vacuous pass on an empty order: it must contain exactly the four services,
+  // and be providers-first valid (api before web; shared before both web and worker).
+  assert.deepEqual([...(parsed.order as string[])].sort(), ["services/api", "services/shared", "services/web", "services/worker"]);
+  const orderPosition = new Map((parsed.order as string[]).map((path, index) => [path, index]));
+  assert.ok(orderPosition.get("services/api")! < orderPosition.get("services/web")!, "api must precede web");
+  assert.ok(orderPosition.get("services/shared")! < orderPosition.get("services/web")!, "shared must precede web");
+  assert.ok(orderPosition.get("services/shared")! < orderPosition.get("services/worker")!, "shared must precede worker");
+
+  // The order section must list every proposed-order path, in that same relative sequence.
+  const orderSection = plain.stdout.slice(plain.stdout.search(/order/i));
+  let cursor = -1;
+  for (const path of parsed.order as string[]) {
+    const idx = orderSection.indexOf(path, cursor + 1);
+    assert.ok(idx > cursor, `order section must list ${path} after the previously-listed services`);
+    cursor = idx;
+  }
+
+  // An explicit, unambiguous no-cycle line, since this fixture has no cycle.
+  assert.match(plain.stdout, /cycle[^\n]*\b(none|empty|no)\b/i);
+});
+
+// Fix-round addition: a brand-new *-workspace directory has no .maestro/config.yml at all when
+// `/maestro:configure`'s workspace step first runs; `maestro workspace detect` must still work.
+test("S17b maestro workspace detect works against a workspace with no .maestro/config.yml", async () => {
+  const fixture = makeWorkspaceFixture();
+  assert.equal(existsSync(join(fixture.workspace, ".maestro")), false);
+  const result = await runCli(fixture.workspace, workspaceEnv(fixture), ["workspace", "detect", "--json"]);
+  assert.equal(result.code, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.deepEqual(parsed.skipped, ["services/notes"]);
+});
