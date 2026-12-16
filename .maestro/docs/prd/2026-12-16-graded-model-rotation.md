@@ -1,5 +1,5 @@
 # Graded model rotation
-**Status:** Draft
+**Status:** Approved
 
 ## Problem
 
