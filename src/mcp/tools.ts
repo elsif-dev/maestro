@@ -200,25 +200,30 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
     }
   };
 
+  // `a.cwd` is resolved against the server's own `cwd`, not the process's own cwd, since a
+  // relative value (e.g. "." from the MCP caller) must mean relative to the workspace the
+  // server was started in, not wherever the server process happens to be running.
+  const resolveWorkspaceCwd = (requested: string | undefined): string => resolve(cwd, requested ?? cwd);
+
   server.registerTool("workspace_detect", {
     description: "Detect services under a multi-service workspace's services/ directory, infer dependency order, and diff against any existing .maestro/workspace.yml.",
     inputSchema: z.object({ cwd: z.string().optional() }).strict(),
-  }, (a) => guarded(() => detect(a.cwd ?? cwd)));
+  }, (a) => guarded(() => detect(resolveWorkspaceCwd(a.cwd))));
 
   server.registerTool("workspace_clone", {
     description: "Clone a service by URL or local path into a multi-service workspace's services/ directory.",
     inputSchema: z.object({ cwd: z.string().optional(), url: z.string(), name: z.string().optional() }).strict(),
-  }, (a) => guarded(() => clone(a.cwd ?? cwd, a.url, a.name, workspaceEnv())));
+  }, (a) => guarded(() => clone(resolveWorkspaceCwd(a.cwd), a.url, a.name, workspaceEnv())));
 
   server.registerTool("workspace_validate_docs_home", {
     description: "Check whether a path is a valid docs home (a git checkout) for a multi-service workspace, without throwing.",
     inputSchema: z.object({ cwd: z.string().optional(), path: z.string() }).strict(),
-  }, (a) => guarded(() => validateDocsHome(resolve(a.cwd ?? cwd, a.path), a.cwd ?? cwd)));
+  }, (a) => guarded(() => { const resolvedCwd = resolveWorkspaceCwd(a.cwd); return validateDocsHome(resolve(resolvedCwd, a.path), resolvedCwd); }));
 
   server.registerTool("workspace_commit", {
     description: "Commit a confirmed workspace plan: write and commit .maestro/workspace.yml, and link each included, configured service.",
     inputSchema: z.object({ cwd: z.string().optional(), plan: WorkspacePlanSchema }).strict(),
-  }, (a) => guarded(() => commit(a.cwd ?? cwd, a.plan, workspaceEnv())));
+  }, (a) => guarded(() => commit(resolveWorkspaceCwd(a.cwd), a.plan, workspaceEnv())));
 
   server.registerTool("create_worktree", {
     description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path. Assigns ports for configured services plus `services` and returns them as `ports`.",

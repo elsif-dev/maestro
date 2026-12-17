@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { parse } from "yaml";
 import { isValidGitMarker } from "./git-marker.ts";
 import type { DependencyEdge, DetectedService, DetectResult, OrderConflict } from "./types.ts";
@@ -21,6 +21,15 @@ function readPackageJson(dir: string): Record<string, unknown> | undefined {
 export function detectServices(workspaceRoot: string): DetectedService[] {
   const servicesDir = join(workspaceRoot, "services");
   if (!existsSync(servicesDir)) return [];
+
+  if (lstatSync(servicesDir).isSymbolicLink()) {
+    throw new Error(`Refusing a symbolic link services directory: ${servicesDir}`);
+  }
+  const realServicesDir = realpathSync(servicesDir);
+  const expectedServicesDir = join(realpathSync(workspaceRoot), "services");
+  if (realServicesDir !== expectedServicesDir) {
+    throw new Error(`Refusing a symbolic link services directory: ${servicesDir}`);
+  }
 
   const services: DetectedService[] = [];
   for (const child of readdirSync(servicesDir, { withFileTypes: true })) {
@@ -331,6 +340,7 @@ function readExistingConfig(workspaceRoot: string): ExistingWorkspaceConfig | un
 }
 
 export function detect(workspaceRoot: string): DetectResult {
+  workspaceRoot = resolve(workspaceRoot);
   const services = detectServices(workspaceRoot);
   const servicesDir = join(workspaceRoot, "services");
   const detectedPaths = new Set(services.map((s) => s.path));

@@ -91,7 +91,15 @@ function assertWorkspaceShape(workspaceRoot: string, env: Record<string, string>
   if (!/^.+-workspace$/.test(basename(workspaceRoot))) {
     throw new Error(`${workspaceRoot} does not look like a workspace checkout (expected a "*-workspace" name)`);
   }
-  git(workspaceRoot, env, "rev-parse", "--is-inside-work-tree");
+  // `--is-inside-work-tree` alone also succeeds for a directory nested inside some *other*
+  // repository with no `.git` of its own, which would commit workspace.yml into that parent
+  // repo instead. Require workspaceRoot itself to be the checkout root.
+  const toplevel = git(workspaceRoot, env, "rev-parse", "--show-toplevel");
+  const realToplevel = realpathSync(resolve(toplevel));
+  const realWorkspaceRoot = realpathSync(workspaceRoot);
+  if (realToplevel !== realWorkspaceRoot) {
+    throw new Error(`${workspaceRoot} is not a git checkout root of its own (its repository root is ${toplevel})`);
+  }
   const servicesDir = join(workspaceRoot, "services");
   if (!existsSync(servicesDir) || !statSync(servicesDir).isDirectory()) {
     throw new Error(`${workspaceRoot} has no services/ directory`);
@@ -173,7 +181,9 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
   const docsValidation = validateDocsHome(docsAbs, workspaceAbs);
   if (!docsValidation.ok) throw new Error(docsValidation.reason);
 
-  const configuredOf = (relPath: string): boolean => existsSync(join(workspaceAbs, relPath, ".maestro", "config.yml"));
+  const isGitCheckout = (relPath: string): boolean => isValidGitMarker(join(workspaceAbs, relPath, ".git"));
+  const configuredOf = (relPath: string): boolean =>
+    isGitCheckout(relPath) && existsSync(join(workspaceAbs, relPath, ".maestro", "config.yml"));
 
   const configInput: Record<string, unknown> = {
     services: plan.services.filter((s) => s.include && configuredOf(s.path)).map((s) => s.path),
@@ -219,7 +229,7 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
     const removal = removeStaleLink(workspaceAbs, entry.path, env);
     if (removal.existed) unlinked.push(entry.path);
     if (removal.warning) warnings.push(removal.warning);
-    excluded.push({ path: entry.path, reason: "declined" });
+    excluded.push({ path: entry.path, reason: entry.include && !isGitCheckout(entry.path) ? "not a git checkout" : "declined" });
   }
 
   const servicesDir = join(workspaceAbs, "services");

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { stringify } from "yaml";
 import { makeWorkspaceFixture } from "../helpers/workspace-fixture.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { detect, detectServices, inferEdges, order } from "../../src/multirepo/detect.ts";
 
 // S1: detectServices lists every git repo directly under services/, by relative path, with
@@ -596,4 +597,30 @@ test("inferEdges resolves openapi/proto specs by path containment: nested, outsi
   // proto convention reuses the "openapi" kind, distinguished instead by each edge's `reason`.
   assert.ok(multiEdges.some((e) => e.kind === "openapi" && e.to === "services/api" && /"openapi"/.test(e.reason)));
   assert.ok(multiEdges.some((e) => e.kind === "openapi" && e.to === "services/shared" && /"proto"/.test(e.reason)));
+});
+
+// Reviewer bounce: a symlinked services/ directory must not be followed — detectServices (and
+// therefore detect()) must refuse with a clear error, matching clone()/commit()'s wording, rather
+// than listing whatever repos happen to live at the symlink's target.
+test("detectServices and detect() refuse a symlinked services/ directory", () => {
+  const fixture = makeWorkspaceFixture();
+  const external = tempDir("maestro-external-services-");
+  rmSync(fixture.servicesDir, { recursive: true, force: true });
+  symlinkSync(external, fixture.servicesDir, "dir");
+
+  assert.throws(() => detectServices(fixture.workspace), /symbolic link/i);
+  assert.throws(() => detect(fixture.workspace), /symbolic link/i);
+});
+
+// Reviewer bounce: detect() must resolve a relative workspaceRoot to absolute before deriving
+// docsHome (and everything else), so calling it with "." (as the MCP server's cwd fallback can)
+// still produces an absolute docsHome, not a relative one built off the raw argument.
+test("detect() resolves a relative workspaceRoot to an absolute docsHome", () => {
+  const fixture = makeWorkspaceFixture();
+  const relativeWorkspace = relative(process.cwd(), fixture.workspace);
+
+  const result = detect(relativeWorkspace);
+
+  assert.equal(result.docsHome, join(fixture.workspace, "docs"));
+  assert.equal(result.docsHome.startsWith("/"), true, "docsHome must be absolute even from a relative workspaceRoot");
 });

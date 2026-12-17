@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -111,6 +111,29 @@ test("workspace_detect and workspace_commit work when the server's own cwd has n
     assert.equal(committed.result.isError, undefined, JSON.stringify(committed));
     assert.ok(committed.result.structuredContent.commitSha);
     assert.ok(committed.result.structuredContent.linked.includes("services/api"));
+  } finally {
+    await c.close();
+  }
+});
+
+// Reviewer bounce: a relative `cwd` (e.g. the MCP server's own fallback "." when the caller
+// omits it, or an explicit relative value) must resolve against the server's own cwd, not the
+// spawned process's cwd by accident — and detect() must then return an absolute docsHome, never
+// a relative one built off the raw argument.
+test("workspace_detect resolves a relative cwd against the server's own cwd, yielding an absolute docsHome", async () => {
+  const server = makeProject();
+  const fixture = makeWorkspaceFixture();
+  const env = server.ctx().env;
+  const c = new Client(server.root, env);
+  try {
+    await c.init();
+    const relativeCwd = relative(server.root, fixture.workspace);
+    const detected = await c.call("workspace_detect", { cwd: relativeCwd });
+    assert.equal(detected.result.isError, undefined, JSON.stringify(detected));
+    const detectResult = detected.result.structuredContent;
+    assert.deepEqual(detectResult.skipped, ["services/notes"]);
+    assert.equal(detectResult.docsHome, join(fixture.workspace, "docs"));
+    assert.equal(detectResult.docsHome.startsWith("/"), true, "docsHome must be absolute even from a relative cwd");
   } finally {
     await c.close();
   }

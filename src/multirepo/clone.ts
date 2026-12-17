@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import { gitAsync } from "../worktree/worktree.ts";
 import { ensureGitignored } from "./gitignore.ts";
@@ -21,7 +21,19 @@ export async function clone(workspaceRoot: string, url: string, name: string | u
   if (!isValidServiceName(serviceName)) {
     throw new Error(`invalid service name: ${JSON.stringify(serviceName)}`);
   }
-  const destination = join(workspaceRoot, "services", serviceName);
+  const servicesDir = join(workspaceRoot, "services");
+  if (existsSync(servicesDir)) {
+    if (lstatSync(servicesDir).isSymbolicLink()) {
+      throw new Error(`Refusing a symbolic link services directory: ${servicesDir}`);
+    }
+    const realServicesDir = realpathSync(servicesDir);
+    const expectedServicesDir = join(realpathSync(workspaceRoot), "services");
+    if (realServicesDir !== expectedServicesDir) {
+      throw new Error(`Refusing a symbolic link services directory: ${servicesDir}`);
+    }
+  }
+
+  const destination = join(servicesDir, serviceName);
   if (existsSync(destination)) {
     throw new Error(`destination already exists: ${destination}`);
   }

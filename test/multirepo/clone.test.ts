@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { makeWorkspaceFixture } from "../helpers/workspace-fixture.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { clone } from "../../src/multirepo/clone.ts";
 
 function env(home: string): Record<string, string> {
@@ -75,6 +76,28 @@ test("clone() rejects a derived service name that resolves to empty", async () =
   const badUrl = `${fixture.cloneUrl.replace(/billing\.git$/, "")}/.git`;
 
   await assert.rejects(() => clone(fixture.workspace, badUrl, undefined, e));
+});
+
+// Reviewer bounce (important): if services/ is a symlink (or otherwise resolves outside the
+// workspace), clone() must refuse before ever invoking git, instead of cloning the service into
+// wherever the symlink points — outside the workspace entirely.
+test("clone() rejects a symlinked services/ directory before cloning anything", async () => {
+  const fixture = makeWorkspaceFixture();
+  const e = env(fixture.root);
+  const external = tempDir("maestro-external-services-");
+  rmSync(fixture.servicesDir, { recursive: true, force: true });
+  symlinkSync(external, fixture.servicesDir, "dir");
+
+  const gitignorePath = join(fixture.workspace, ".gitignore");
+  const gitignoreBefore = readFileSync(gitignorePath, "utf8");
+
+  await assert.rejects(() => clone(fixture.workspace, fixture.cloneUrl, "billing", e), (error: unknown) => {
+    assert.match((error as Error).message, /symbolic link/i);
+    return true;
+  });
+
+  assert.deepEqual(readdirSync(external), [], "nothing must be cloned into the external symlink target");
+  assert.equal(readFileSync(gitignorePath, "utf8"), gitignoreBefore, "the workspace .gitignore must be untouched");
 });
 
 // scp-like URLs with no "/" (git@host:repo.git) derive the name from after the last ":".

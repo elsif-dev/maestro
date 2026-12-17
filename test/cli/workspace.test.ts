@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { main } from "../../src/cli/main.ts";
 import { fakeServeHost } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { makeWorkspaceFixture, type WorkspaceFixture } from "../helpers/workspace-fixture.ts";
 
 // `maestro workspace <sub>` must work against a brand-new *-workspace directory before it has
@@ -113,6 +114,21 @@ test("S17b maestro workspace detect works against a workspace with no .maestro/c
   assert.equal(result.code, 0, result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.deepEqual(parsed.skipped, ["services/notes"]);
+});
+
+// Reviewer bounce: a symlinked services/ directory must make `maestro workspace detect` fail
+// cleanly (exit 1, a clear stderr message) rather than following the symlink and listing
+// whatever external repos happen to live at its target.
+test("maestro workspace detect fails cleanly (exit 1) when services/ is a symlink", async () => {
+  const fixture = makeWorkspaceFixture();
+  const external = tempDir("maestro-external-services-");
+  rmSync(fixture.servicesDir, { recursive: true, force: true });
+  symlinkSync(external, fixture.servicesDir, "dir");
+
+  const result = await runCli(fixture.workspace, workspaceEnv(fixture), ["workspace", "detect"]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /symbolic link/i);
+  assert.equal(result.stdout, "");
 });
 
 const NO_STACK_TRACE = /\n\s*at \S/;

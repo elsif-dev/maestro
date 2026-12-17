@@ -111,6 +111,36 @@ test("S7 commit() throws before writing when docsHome is not a git checkout", ()
   assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
 });
 
+// Reviewer bounce (blocking): a "*-workspace"-named directory with a services/ subdirectory but
+// no `.git` of its own, nested inside some other repository, must not be accepted as that other
+// repository's workspace just because `rev-parse --is-inside-work-tree` succeeds there — that
+// would commit workspace.yml into the *parent* repo. commit() must require the checkout root
+// (`git rev-parse --show-toplevel`) to actually be workspaceRoot itself.
+test("commit() throws for a workspace-shaped dir with no git checkout of its own, nested inside another repo", () => {
+  const home = tempDir("maestro-git-home-");
+  const gitEnv = env(home);
+  const parentRepo = tempDir("maestro-parent-repo-");
+  initRepo(parentRepo);
+  writeFileSync(join(parentRepo, "README.md"), "x\n");
+  execFileSync("git", ["-C", parentRepo, "add", "-A"], { env: gitEnv });
+  execFileSync("git", ["-C", parentRepo, "commit", "-q", "-m", "init"], { env: gitEnv });
+
+  const nestedWorkspace = join(parentRepo, "nested-workspace");
+  mkdirSync(join(nestedWorkspace, "services"), { recursive: true });
+
+  const beforeLog = execFileSync("git", ["-C", parentRepo, "log", "--oneline"], { env: gitEnv, encoding: "utf8" });
+
+  // docsHome points at the parent repo's own root (a valid checkout on its own), so the only
+  // thing that can still catch this is assertWorkspaceShape's own checkout-root check — not a
+  // docsHome validation failure riding along for the wrong reason.
+  const plan: WorkspacePlan = { services: [], docsHome: parentRepo };
+  assert.throws(() => commit(nestedWorkspace, plan, gitEnv));
+
+  const afterLog = execFileSync("git", ["-C", parentRepo, "log", "--oneline"], { env: gitEnv, encoding: "utf8" });
+  assert.equal(afterLog, beforeLog);
+  assert.equal(existsSync(join(nestedWorkspace, ".maestro", "workspace.yml")), false);
+});
+
 // Reviewer bounce: a plan with a duplicate services[].path must be rejected by
 // WorkspacePlanSchema before commit() writes anything — a duplicate would otherwise persist
 // into workspace.yml and make re-detect's prior-order chain self-cycle on that path.
@@ -283,6 +313,51 @@ test("commit() omits an include:true but unconfigured service from workspace.yml
   assert.deepEqual(parsed.services, ["services/api"]);
   assert.equal(existsSync(join(fixture.services.shared, ".maestro", "workspace.link")), false);
   assert.deepEqual(result.excluded.find((item) => item.path === "services/shared"), { path: "services/shared", reason: "declined" });
+});
+
+// Merge-queue bounce #5: a plan entry whose path is not a git checkout must never be written to
+// workspace.yml or linked, even when it has a .maestro/config.yml planted directly (e.g. a
+// non-git directory under services/ that was never actually cloned/initialized as a repo).
+test("commit() excludes an included non-git service with a planted config.yml, reason 'not a git checkout'", () => {
+  const fixture = makeWorkspaceFixture();
+  mkdirSync(join(fixture.nonGitDir, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.nonGitDir, ".maestro", "config.yml"), "name: notes\n");
+
+  const plan: WorkspacePlan = {
+    services: [
+      { path: "services/api", include: true },
+      { path: "services/notes", include: true },
+    ],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  const result = commit(fixture.workspace, plan, env(fixture.root));
+
+  const workspaceYmlPath = join(fixture.workspace, ".maestro", "workspace.yml");
+  const parsed = WorkspaceConfigSchema.parse(parse(readFileSync(workspaceYmlPath, "utf8")));
+  assert.deepEqual(parsed.services, ["services/api"]);
+  assert.equal(existsSync(join(fixture.nonGitDir, ".maestro", "workspace.link")), false);
+  assert.deepEqual(result.excluded.find((item) => item.path === "services/notes"), { path: "services/notes", reason: "not a git checkout" });
+});
+
+// Same, but the non-git directory has no config.yml at all — still excluded with the specific
+// "not a git checkout" reason, not conflated with "declined".
+test("commit() excludes an included non-git service with no config.yml, reason 'not a git checkout'", () => {
+  const fixture = makeWorkspaceFixture();
+
+  const plan: WorkspacePlan = {
+    services: [
+      { path: "services/api", include: true },
+      { path: "services/notes", include: true },
+    ],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  const result = commit(fixture.workspace, plan, env(fixture.root));
+
+  const workspaceYmlPath = join(fixture.workspace, ".maestro", "workspace.yml");
+  const parsed = WorkspaceConfigSchema.parse(parse(readFileSync(workspaceYmlPath, "utf8")));
+  assert.deepEqual(parsed.services, ["services/api"]);
+  assert.equal(existsSync(join(fixture.nonGitDir, ".maestro", "workspace.link")), false);
+  assert.deepEqual(result.excluded.find((item) => item.path === "services/notes"), { path: "services/notes", reason: "not a git checkout" });
 });
 
 // commit() must stage and commit only workspace.yml and .gitignore — an unrelated file already
