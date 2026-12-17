@@ -1,0 +1,27 @@
+┌─ Add another service to this workspace before finishing, or continue ──┐
+│ with the 4 services detected so far (services/api, services/shared,    │
+│ services/web, services/worker)?                                        │
+│                                                                          │
+│ 1. Continue with these 4 services [recommended]                       │
+│    Nothing else is cloned; move on to writing the workspace.           │
+│                                                                          │
+│ 2. Add a service by clone URL or local path                           │
+│    Give a URL or filesystem path (a local path works too, for         │
+│    testing or vendoring). It's cloned into services/, detection runs   │
+│    again, and this question repeats.                                   │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────┘
+> 2
+
+  Clone URL or path: /home/jo/billing.git
+  Cloning into services/billing ... done.
+
+  Re-running detection with the new service included:
+
+  services/billing   needs configuration   just cloned, no .maestro/config.yml yet
+
+  (services/ was already in this workspace's .gitignore before this
+  clone, and still is — service checkouts are never tracked by the
+  workspace repo's own git history.)
+
+  Back to: add another service, or continue with these 5.

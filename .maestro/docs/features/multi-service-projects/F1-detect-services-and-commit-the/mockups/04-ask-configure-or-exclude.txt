@@ -1,0 +1,23 @@
+┌─ services/shared has no .maestro/config.yml yet. Configure it now, or ─┐
+│ exclude it from this workspace?                                        │
+│                                                                          │
+│ 1. Configure services/shared now [recommended]                         │
+│    Runs the normal /maestro:configure flow for services/shared, then   │
+│    comes back here so it can join the workspace.                       │
+│                                                                          │
+│ 2. Exclude services/shared from this workspace                         │
+│    services/shared stays on disk but is left out of workspace.yml      │
+│    and gets no link file. It can't join a project until it's           │
+│    configured and this detects again.                                  │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────┘
+> 1
+
+  Configuring services/shared ... done. services/shared now has
+  .maestro/config.yml and will join the workspace.
+
+(This same question repeats for services/worker, the other service that
+still needs configuration, right after services/shared is resolved. In
+this walkthrough the user picks option 1 — configure — for
+services/shared, then picks option 2 — exclude — for services/worker, so
+services/worker will not appear in workspace.yml or get a link file.)

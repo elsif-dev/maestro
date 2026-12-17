@@ -1,0 +1,14 @@
+┌─ Where should this workspace's shared docs (PRDs, architecture, ────────┐
+│ contracts) live?                                                        │
+│                                                                          │
+│ 1. docs/ in this workspace checkout [recommended]                      │
+│    /home/jo/acme-workspace/docs — already a git checkout, so it's      │
+│    ready to use as-is.                                                  │
+│                                                                          │
+│ 2. A different location                                                │
+│    Give a path to any other git checkout. It will be rejected unless   │
+│    it is itself a git checkout — this keeps every docs commit on a     │
+│    path that is actually version-controlled.                           │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────┘
+> _

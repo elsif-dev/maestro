@@ -1,0 +1,17 @@
+┌─ Confirm the dependency order for these 4 services? ───────────────────┐
+│                                                                          │
+│ Proposed order (providers land before the consumers that need them):   │
+│   1. services/api                                                      │
+│   2. services/shared                                                   │
+│   3. services/web      (needs services/api, services/shared)          │
+│   4. services/worker   (needs services/shared)                        │
+│                                                                          │
+│ 1. Use this order [recommended]                                        │
+│    Keep services/api, services/shared, services/web, services/worker   │
+│    in the order shown above.                                           │
+│                                                                          │
+│ 2. Edit the order                                                       │
+│    Type the four paths yourself, one per line, in the order you want.  │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────┘
+> _

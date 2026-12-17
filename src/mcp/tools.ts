@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { ConfigError } from "../config/schema.ts";
 import { configureCheck } from "../configure/surface.ts";
 import { costRows } from "../costs/table.ts";
@@ -35,6 +35,10 @@ import { GateError, serializeGateError } from "../feature/gate-error.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { featureApprove, featureCheck, featureGate, featureGateAsk, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage, featureUxStart } from "../feature/surface.ts";
+import { clone } from "../multirepo/clone.ts";
+import { commit, validateDocsHome } from "../multirepo/commit.ts";
+import { detect } from "../multirepo/detect.ts";
+import { WorkspacePlanSchema } from "../multirepo/schema.ts";
 
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { buildDeps } from "../session/deps.ts";
@@ -181,6 +185,45 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   server.registerTool("feature_gate_verdict", { description: "Record a person's explicit verdict for an eligible feature gate.", inputSchema: z.object({ path: z.string(), verdict: z.enum(["approve", "changes-requested"]), reason: z.string() }) }, (a) => guarded(() => featureGateVerdict(getCtx(), cwd, a.path, a.verdict, a.reason)));
   server.registerTool("feature_signoff", { description: "Read or update feature scenario sign-off.", inputSchema: z.object({ ref: z.string().optional(), set: z.record(z.string(), z.string()).optional(), by: z.enum(["qa", "user"]).optional(), note: z.string().optional(), readiness: z.enum(["Verified", "Unverified"]).optional() }) }, (a) => guarded(() => featureSignoff(cwd, getCtx().env, a.ref, Object.entries(a.set ?? {}).map(([id, verdict]) => `${id}=${verdict}`), a.by, a.note, a.readiness)));
   server.registerTool("signoff_open", { description: "Open the user sign-off sheet in the worktree workspace.", inputSchema: z.object({ ref: z.string().optional(), cwd: z.string().optional() }) }, (a) => guarded(() => featureSignoffOpen(getCtx(), { cwd: a.cwd ?? cwd, ref: a.ref })));
+
+  // A brand-new *-workspace directory has no .maestro/config.yml of its own, so getCtx() (which
+  // loads the server's own cwd) throws ConfigError when a Claude session is started there — the
+  // same gap bugSettings() below works around for bug_report_*. workspace_clone/workspace_commit
+  // need a raw, config-independent env for their git calls; fall back to bugEnv (the server's own
+  // process environment, threaded in from the CLI's `io.env`, never read directly here) when
+  // getCtx() can't produce one.
+  const workspaceEnv = (): Record<string, string> => {
+    try { return getCtx().env; }
+    catch (error) {
+      if (!(error instanceof ConfigError) || !bugEnv) throw error;
+      return bugEnv;
+    }
+  };
+
+  // `a.cwd` is resolved against the server's own `cwd`, not the process's own cwd, since a
+  // relative value (e.g. "." from the MCP caller) must mean relative to the workspace the
+  // server was started in, not wherever the server process happens to be running.
+  const resolveWorkspaceCwd = (requested: string | undefined): string => resolve(cwd, requested ?? cwd);
+
+  server.registerTool("workspace_detect", {
+    description: "Detect services under a multi-service workspace's services/ directory, infer dependency order, and diff against any existing .maestro/workspace.yml.",
+    inputSchema: z.object({ cwd: z.string().optional() }).strict(),
+  }, (a) => guarded(() => detect(resolveWorkspaceCwd(a.cwd))));
+
+  server.registerTool("workspace_clone", {
+    description: "Clone a service by URL or local path into a multi-service workspace's services/ directory.",
+    inputSchema: z.object({ cwd: z.string().optional(), url: z.string(), name: z.string().optional() }).strict(),
+  }, (a) => guarded(() => clone(resolveWorkspaceCwd(a.cwd), a.url, a.name, workspaceEnv())));
+
+  server.registerTool("workspace_validate_docs_home", {
+    description: "Check whether a path is a valid docs home (a git checkout) for a multi-service workspace, without throwing.",
+    inputSchema: z.object({ cwd: z.string().optional(), path: z.string() }).strict(),
+  }, (a) => guarded(() => { const resolvedCwd = resolveWorkspaceCwd(a.cwd); return validateDocsHome(resolve(resolvedCwd, a.path), resolvedCwd); }));
+
+  server.registerTool("workspace_commit", {
+    description: "Commit a confirmed workspace plan: write and commit .maestro/workspace.yml, and link each included, configured service.",
+    inputSchema: z.object({ cwd: z.string().optional(), plan: WorkspacePlanSchema }).strict(),
+  }, (a) => guarded(() => commit(resolveWorkspaceCwd(a.cwd), a.plan, workspaceEnv())));
 
   server.registerTool("create_worktree", {
     description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path. Assigns ports for configured services plus `services` and returns them as `ports`.",

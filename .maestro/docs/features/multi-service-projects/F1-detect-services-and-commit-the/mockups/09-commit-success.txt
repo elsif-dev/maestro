@@ -1,0 +1,33 @@
+Writing .maestro/workspace.yml in /home/jo/acme-workspace ...
+
+  services:         services/api, services/shared, services/web
+  docs_home:         docs/
+  stack_idle_timeout: (not set — using the built-in default)
+  controller_cap:     5 (default)
+
+Committed to acme-workspace main:
+  a1b2c3d  Add workspace.yml: 3 services, docs home docs/
+
+Link files written (each pointing back at this workspace, and each
+already ignored by that service's own .gitignore):
+
+  services/api/.maestro/workspace.link
+  services/shared/.maestro/workspace.link
+  services/web/.maestro/workspace.link
+
+.gitignore lines added:
+  acme-workspace/.gitignore            services/              (already present)
+  services/api/.gitignore              .maestro/workspace.link
+  services/shared/.gitignore           .maestro/workspace.link
+  services/web/.gitignore              .maestro/workspace.link
+
+Excluded from this workspace (no link file, not in workspace.yml):
+
+  services/worker   — you chose to exclude it instead of configuring it.
+                       It stays on disk under services/, untouched. It
+                       can join later: configure it, then run
+                       /maestro:configure here again.
+
+Done. This workspace now knows about 3 services, their order, and where
+their shared docs live. Re-run /maestro:configure here any time a
+service is added or removed under services/.

@@ -1,0 +1,32 @@
+┌─ Where should this workspace's shared docs (PRDs, architecture, ────────┐
+│ contracts) live?                                                        │
+│                                                                          │
+│ 1. docs/ in this workspace checkout [recommended]                      │
+│    /home/jo/acme-workspace/docs — already a git checkout.              │
+│                                                                          │
+│ 2. A different location                                                │
+│    Give a path to any other git checkout.                              │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────┘
+> 2
+
+  Path: /home/jo/acme-workspace-notes
+
+  That path is not a git checkout, so it can't be used as the docs home:
+  nothing would be able to commit a PRD or contract there later. Pick a
+  path that is already a git repository, or go with the default docs/
+  inside this workspace.
+
+  Nothing has been written. Try again:
+
+┌─ Where should this workspace's shared docs (PRDs, architecture, ────────┐
+│ contracts) live?                                                        │
+│                                                                          │
+│ 1. docs/ in this workspace checkout [recommended]                      │
+│    /home/jo/acme-workspace/docs — already a git checkout.              │
+│                                                                          │
+│ 2. A different location                                                │
+│    Give a path to any other git checkout.                              │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────┘
+> _
