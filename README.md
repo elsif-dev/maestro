@@ -133,3 +133,7 @@ A worker can message its controller mid-run through its runtime's injected `maes
 ## Status
 
 Spec 2 of 4 (inbox messaging). Interactive sessions and herdr (spec 3) and Shin migration (spec 4) are future specs.
+
+## License
+
+Maestro is MIT licensed; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
