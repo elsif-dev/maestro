@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { stringify } from "yaml";
 import { git } from "../worktree/worktree.ts";
@@ -194,21 +194,73 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
   const config = WorkspaceConfigSchema.parse(configInput);
 
   const workspaceYmlPath = join(workspaceAbs, ".maestro", "workspace.yml");
+  const gitignorePath = join(workspaceAbs, ".gitignore");
+
+  // Refuse up front rather than trying to preserve a pre-existing staged state through
+  // rollback: if either file already has staged changes of the caller's own making, the
+  // `git reset` below would wipe those out too. Nothing is written yet at this point.
+  const staged = git(workspaceAbs, env, "diff", "--cached", "--name-only", "--", workspaceYmlPath, gitignorePath)
+    .split("\n").filter((line) => line.length > 0);
+  if (staged.length > 0) {
+    throw new Error(`${staged.join(", ")} has staged changes; commit or unstage them first`);
+  }
+
   mkdirSync(dirname(workspaceYmlPath), { recursive: true });
   const yamlText = stringify(config);
-  const existingYaml = existsSync(workspaceYmlPath) ? readFileSync(workspaceYmlPath, "utf8") : undefined;
-  if (existingYaml !== yamlText) writeFileSync(workspaceYmlPath, yamlText);
+  const previousYaml = existsSync(workspaceYmlPath) ? readFileSync(workspaceYmlPath, "utf8") : undefined;
+  const previousGitignore = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf8") : undefined;
+  const yamlChanged = previousYaml !== yamlText;
+  if (yamlChanged) writeFileSync(workspaceYmlPath, yamlText);
 
   const gitignoreResult = ensureGitignored(workspaceAbs, "services/");
   const gitignoreChanges: CommitResult["gitignoreChanges"] = [
     { repo: workspaceAbs, line: "services/", added: gitignoreResult.added },
   ];
 
-  const gitignorePath = join(workspaceAbs, ".gitignore");
-  git(workspaceAbs, env, "add", "--", workspaceYmlPath, gitignorePath);
-  const status = git(workspaceAbs, env, "status", "--porcelain", "--", workspaceYmlPath, gitignorePath);
-  if (status.length > 0) git(workspaceAbs, env, "commit", "--only", "-m", "Update workspace.yml", "--", workspaceYmlPath, gitignorePath);
-  const commitSha = git(workspaceAbs, env, "rev-parse", "HEAD");
+  // If the git commit below fails (e.g. a failing pre-commit hook), restore workspace.yml and
+  // the workspace .gitignore to exactly what they were before this call — removing either if it
+  // didn't exist before — so a failed commit never leaves an uncommitted workspace.yml that
+  // links a service to config that was never actually recorded. Since the staged-changes check
+  // above already guarantees our own `git add` started from a clean slate, `git reset` here only
+  // ever undoes that add.
+  const restoreWorkspaceFiles = (): string[] => {
+    const failures: string[] = [];
+    try {
+      if (yamlChanged) {
+        if (previousYaml === undefined) unlinkSync(workspaceYmlPath);
+        else writeFileSync(workspaceYmlPath, previousYaml);
+      }
+    } catch (error) {
+      failures.push(`restore workspace.yml: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      if (gitignoreResult.added) {
+        if (previousGitignore === undefined) unlinkSync(gitignorePath);
+        else writeFileSync(gitignorePath, previousGitignore);
+      }
+    } catch (error) {
+      failures.push(`restore .gitignore: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return failures;
+  };
+
+  let commitSha: string;
+  try {
+    git(workspaceAbs, env, "add", "--", workspaceYmlPath, gitignorePath);
+    const status = git(workspaceAbs, env, "status", "--porcelain", "--", workspaceYmlPath, gitignorePath);
+    if (status.length > 0) git(workspaceAbs, env, "commit", "--only", "-m", "Update workspace.yml", "--", workspaceYmlPath, gitignorePath);
+    commitSha = git(workspaceAbs, env, "rev-parse", "HEAD");
+  } catch (error) {
+    const original = error instanceof Error ? error : new Error(String(error));
+    const failures: string[] = [];
+    try { git(workspaceAbs, env, "reset", "--", workspaceYmlPath, gitignorePath); }
+    catch (resetError) { failures.push(`git reset: ${resetError instanceof Error ? resetError.message : String(resetError)}`); }
+    failures.push(...restoreWorkspaceFiles());
+    if (failures.length > 0) {
+      throw new Error(`${original.message} (rollback also failed: ${failures.join("; ")})`, { cause: original });
+    }
+    throw original;
+  }
 
   const linked: string[] = [];
   const unlinked: string[] = [];

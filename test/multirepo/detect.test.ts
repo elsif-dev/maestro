@@ -465,6 +465,38 @@ test("re-detect reports an order conflict and keeps the prior order when a fresh
   assert.match(result.orderConflicts[0]!.reason, /\S/);
 });
 
+// Merge-queue bounce #6: the chain edges driving the re-detect merge must come from the prior
+// order exactly as written in workspace.yml, never from diff.unchanged's alphabetically sorted
+// list. With no edges among them at all, three unrelated unchanged services confirmed in a
+// non-alphabetical order (web, api, shared) must keep that exact order, not get silently
+// reordered to the alphabetical api, shared, web.
+test("re-detect keeps the exact prior order for unrelated unchanged services with no edges among them", () => {
+  const fixture = makeWorkspaceFixture();
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  const webPkg = join(fixture.services.web, "package.json");
+  const webCurrent = JSON.parse(readFileSync(webPkg, "utf8"));
+  delete webCurrent.openapi;
+  delete webCurrent.dependencies;
+  writeFileSync(webPkg, `${JSON.stringify(webCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.web, "add", "-A");
+  fixture.git(fixture.services.web, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drop all deps");
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/web", "services/api", "services/shared"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.equal(result.edges.length, 0, "this fixture variant must have no edges among api/shared/web");
+  assert.deepEqual(result.diff!.added, []);
+  assert.deepEqual(result.diff!.removed, []);
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/shared", "services/web"]);
+  assert.deepEqual(result.order, ["services/web", "services/api", "services/shared"]);
+});
+
 // Reviewer bounce: a hand-edited workspace.yml can carry a duplicate services[] path even
 // though commit() now rejects writing one. detect() must de-duplicate (keep the first
 // occurrence) so the duplicate never builds a self-edge in the prior-order chain and the

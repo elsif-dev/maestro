@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
@@ -292,6 +292,91 @@ test("S19 commit() is idempotent across repeated runs, and resumes a partial fir
   assert.equal(existsSync(webLink), true, "the lost link file must be restored");
   assert.equal(fixture.git(fixture.workspace, "rev-parse", "HEAD"), headAfterFirst, "no needless workspace.yml re-commit");
   assert.equal(third.commitSha, headAfterFirst);
+});
+
+// Merge-queue bounce #6: if the workspace commit itself fails (e.g. a failing pre-commit hook),
+// commit() must not leave workspace.yml written-but-uncommitted, must not touch the workspace
+// .gitignore, and must create no service-side link files or .gitignore edits at all — the link
+// step only runs after a successful commit, so a failed commit must roll back cleanly instead of
+// leaving a half-applied state that looks like services are linked to config that was never
+// actually recorded.
+test("commit() rolls back workspace.yml and .gitignore, and creates no links, when the git commit fails", () => {
+  const fixture = makeWorkspaceFixture();
+  const workspaceYmlPath = join(fixture.workspace, ".maestro", "workspace.yml");
+  const gitignorePath = join(fixture.workspace, ".gitignore");
+  assert.equal(existsSync(workspaceYmlPath), false);
+  const gitignoreBefore = readFileSync(gitignorePath, "utf8");
+
+  const hookPath = join(fixture.workspace, ".git", "hooks", "pre-commit");
+  writeFileSync(hookPath, "#!/bin/sh\necho 'rejected by hook' >&2\nexit 1\n", { mode: 0o755 });
+
+  const plan: WorkspacePlan = {
+    services: [{ path: "services/api", include: true }, { path: "services/web", include: true }],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)), (error: unknown) => {
+    // Bounce #6 (part 2): rollback succeeded here (no chmod trick), so the thrown message must
+    // be exactly the original git failure — no "(rollback also failed: ...)" suffix appended.
+    assert.match((error as Error).message, /rejected by hook/);
+    assert.doesNotMatch((error as Error).message, /rollback also failed/);
+    return true;
+  });
+
+  assert.equal(existsSync(workspaceYmlPath), false, "workspace.yml must not be left behind after a failed commit");
+  assert.equal(readFileSync(gitignorePath, "utf8"), gitignoreBefore, "the workspace .gitignore must be restored");
+  assert.equal(existsSync(join(fixture.services.api, ".maestro", "workspace.link")), false, "no service must be linked after a failed commit");
+  assert.equal(existsSync(join(fixture.services.web, ".maestro", "workspace.link")), false, "no service must be linked after a failed commit");
+  const status = fixture.git(fixture.workspace, "status", "--porcelain");
+  assert.equal(status, "", "the workspace repo must be left clean after a failed commit");
+});
+
+// Bounce #6 (part 1): a pre-existing staged change to either file commit() writes must be
+// refused up front, before anything is written, so the later `git reset` never wipes out a
+// staged change that wasn't ours.
+test("commit() refuses to run when .gitignore already has a staged change", () => {
+  const fixture = makeWorkspaceFixture();
+  const gitignorePath = join(fixture.workspace, ".gitignore");
+  const workspaceYmlPath = join(fixture.workspace, ".maestro", "workspace.yml");
+  writeFileSync(gitignorePath, "services/\nsomething-else/\n");
+  fixture.git(fixture.workspace, "add", "--", ".gitignore");
+  const stagedBefore = fixture.git(fixture.workspace, "diff", "--cached", "--name-only");
+  assert.equal(stagedBefore, ".gitignore");
+
+  const plan: WorkspacePlan = { services: [{ path: "services/api", include: true }], docsHome: join(fixture.workspace, "docs") };
+  assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)), (error: unknown) => {
+    assert.match((error as Error).message, /\.gitignore/);
+    assert.match((error as Error).message, /staged changes/);
+    return true;
+  });
+
+  assert.equal(fixture.git(fixture.workspace, "diff", "--cached", "--name-only"), stagedBefore, "the pre-existing staged change must survive untouched");
+  assert.equal(existsSync(workspaceYmlPath), false, "nothing must be written");
+});
+
+// Bounce #6 (part 2): when rollback itself also fails (here, a read-only .maestro directory
+// blocks restoring workspace.yml), the thrown error must still carry the ORIGINAL git failure,
+// with the rollback failure appended to the message, via Error.cause.
+test("commit() preserves the original git error, with rollback failures appended, when rollback itself fails", () => {
+  const fixture = makeWorkspaceFixture();
+  const maestroDir = join(fixture.workspace, ".maestro");
+  mkdirSync(maestroDir, { recursive: true });
+
+  const hookPath = join(fixture.workspace, ".git", "hooks", "pre-commit");
+  writeFileSync(hookPath, `#!/bin/sh\necho 'rejected by hook' >&2\nchmod 500 "${maestroDir}"\nexit 1\n`, { mode: 0o755 });
+
+  const plan: WorkspacePlan = { services: [{ path: "services/api", include: true }], docsHome: join(fixture.workspace, "docs") };
+  try {
+    assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)), (error: unknown) => {
+      const err = error as Error & { cause?: unknown };
+      assert.match(err.message, /rejected by hook/, "original git failure must still be in the message");
+      assert.match(err.message, /rollback also failed/);
+      assert.ok(err.cause instanceof Error, "the original error must be preserved as Error.cause");
+      assert.match((err.cause as Error).message, /rejected by hook/);
+      return true;
+    });
+  } finally {
+    chmodSync(maestroDir, 0o755);
+  }
 });
 
 // An include:true entry for an unconfigured service never reaches workspace.yml's services
