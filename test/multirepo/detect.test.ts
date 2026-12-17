@@ -211,6 +211,167 @@ test("S13 re-detect inserts a newly-added service right after its already-placed
   assert.deepEqual(result.order, ["services/api", "services/billing", "services/shared", "services/web"]);
 });
 
+// Reviewer bounce (PR #516, round 2): inserting each new service at the same provider-only
+// lower bound reverses their fresh Kahn order when two new services both depend on the same
+// already-placed provider and have no edge between themselves — the merge must still place
+// them in `addedSorted`'s (the fresh order's) relative sequence, not whatever provider-edge
+// lower bound happens to land each one on independently.
+test("re-detect keeps two new services depending on the same provider in fresh-order sequence", () => {
+  const fixture = makeWorkspaceFixture();
+  rmSync(fixture.services.web, { recursive: true, force: true });
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  const sharedPkg = join(fixture.services.shared, "package.json");
+  const sharedCurrent = JSON.parse(readFileSync(sharedPkg, "utf8"));
+  sharedCurrent.dependencies = { "@acme/api": "0.0.0" };
+  writeFileSync(sharedPkg, `${JSON.stringify(sharedCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.shared, "add", "-A");
+  fixture.git(fixture.services.shared, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "depend on api");
+
+  const billingDir = join(fixture.servicesDir, "billing");
+  mkdirSync(billingDir, { recursive: true });
+  fixture.git(billingDir, "init", "-q", "-b", "main");
+  writeFileSync(join(billingDir, "package.json"), `${JSON.stringify({
+    name: "@acme/billing",
+    version: "0.0.0",
+    dependencies: { "@acme/api": "0.0.0" },
+  }, null, 2)}\n`);
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/api"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.deepEqual(result.diff!.added.sort(), ["services/billing", "services/shared"]);
+  assert.deepEqual(result.diff!.unchanged, ["services/api"]);
+  assert.deepEqual(result.order, ["services/api", "services/billing", "services/shared"]);
+});
+
+// Reviewer bounce (PR #516): a newly-added node whose edges to the unchanged services conflict
+// (it is a provider for an early-placed node and a consumer of a late-placed one, so no index
+// satisfies both bounds at once) must not silently violate the provider/consumer relationship a
+// consumer needs — it must land before its earliest consumer rather than unconditionally after
+// its last provider. Fixture: prior order web, api; web depends on shared (shared must precede
+// web) but shared itself is made to depend on api (shared must follow api) — an unsatisfiable
+// combination since api comes after web in the saved order. The merge must prefer keeping shared
+// before web (its earliest consumer) over keeping it after api (its provider).
+test("re-detect prefers placing a conflicting new node before its earliest consumer over after its provider", () => {
+  const fixture = makeWorkspaceFixture();
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  // Drop web's openapi edge to api so the only edges in play are web->shared (default) and the
+  // new shared->api this test adds.
+  const webPkg = join(fixture.services.web, "package.json");
+  const webCurrent = JSON.parse(readFileSync(webPkg, "utf8"));
+  delete webCurrent.openapi;
+  writeFileSync(webPkg, `${JSON.stringify(webCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.web, "add", "-A");
+  fixture.git(fixture.services.web, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drop openapi");
+
+  const sharedPkg = join(fixture.services.shared, "package.json");
+  const sharedCurrent = JSON.parse(readFileSync(sharedPkg, "utf8"));
+  sharedCurrent.dependencies = { "@acme/api": "0.0.0" };
+  writeFileSync(sharedPkg, `${JSON.stringify(sharedCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.shared, "add", "-A");
+  fixture.git(fixture.services.shared, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "depend on api");
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/web", "services/api"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.deepEqual(result.diff!.added, ["services/shared"]);
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/web"]);
+
+  const position = new Map(result.order.map((path, index) => [path, index]));
+  assert.ok(position.get("services/shared")! < position.get("services/web")!, "shared must precede web, its earliest consumer");
+  assert.ok(position.get("services/web")! < position.get("services/api")!, "web and api must keep their prior relative order");
+});
+
+// Reviewer bounce (PR #516): a new provider that multiple unchanged services depend on must land
+// before every one of them, not get stranded in the middle of the preserved prior order.
+test("re-detect inserts a new shared provider before every unchanged consumer, not in between them", () => {
+  const fixture = makeWorkspaceFixture();
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  const webPkg = join(fixture.services.web, "package.json");
+  const webCurrent = JSON.parse(readFileSync(webPkg, "utf8"));
+  delete webCurrent.openapi;
+  writeFileSync(webPkg, `${JSON.stringify(webCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.web, "add", "-A");
+  fixture.git(fixture.services.web, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drop openapi");
+
+  const apiPkg = join(fixture.services.api, "package.json");
+  const apiCurrent = JSON.parse(readFileSync(apiPkg, "utf8"));
+  apiCurrent.dependencies = { "@acme/shared": "0.0.0" };
+  writeFileSync(apiPkg, `${JSON.stringify(apiCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.api, "add", "-A");
+  fixture.git(fixture.services.api, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "depend on shared");
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/web", "services/api"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.deepEqual(result.diff!.added, ["services/shared"]);
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/web"]);
+
+  const position = new Map(result.order.map((path, index) => [path, index]));
+  assert.ok(position.get("services/shared")! < position.get("services/web")!, "shared must precede web, which depends on it");
+  assert.ok(position.get("services/shared")! < position.get("services/api")!, "shared must precede api, which depends on it");
+  assert.ok(position.get("services/web")! < position.get("services/api")!, "web and api must keep their prior relative order");
+});
+
+// Reviewer bounce (PR #516): a new node that consumes an existing, already-placed provider must
+// land after it even when that provider sits late in the preserved prior order.
+test("re-detect inserts a new consumer after an existing late provider", () => {
+  const fixture = makeWorkspaceFixture();
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  const webPkg = join(fixture.services.web, "package.json");
+  const webCurrent = JSON.parse(readFileSync(webPkg, "utf8"));
+  delete webCurrent.openapi;
+  delete webCurrent.dependencies;
+  writeFileSync(webPkg, `${JSON.stringify(webCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.web, "add", "-A");
+  fixture.git(fixture.services.web, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drop deps");
+
+  const notifierDir = join(fixture.servicesDir, "notifier");
+  mkdirSync(notifierDir, { recursive: true });
+  fixture.git(notifierDir, "init", "-q", "-b", "main");
+  writeFileSync(join(notifierDir, "package.json"), `${JSON.stringify({
+    name: "@acme/notifier",
+    version: "0.0.0",
+    dependencies: { "@acme/shared": "0.0.0" },
+  }, null, 2)}\n`);
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/api", "services/web", "services/shared"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.deepEqual(result.diff!.added, ["services/notifier"]);
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/shared", "services/web"]);
+
+  const position = new Map(result.order.map((path, index) => [path, index]));
+  assert.ok(position.get("services/shared")! < position.get("services/notifier")!, "notifier must land after shared, its provider");
+  assert.equal(position.get("services/api"), 0);
+  assert.equal(position.get("services/web"), 1);
+  assert.equal(position.get("services/shared"), 2);
+});
+
 // Issue 2: a structurally invalid workspace.yml must not make detect() throw; a malformed
 // `services` field (not an array of strings) is treated as no prior state at all.
 test("detect() treats a workspace.yml with a malformed `services` field as absent", () => {

@@ -265,6 +265,12 @@ export function detect(workspaceRoot: string): DetectResult {
     const addedSorted = [...added].sort((a, b) => (positionInFresh.get(a) ?? 0) - (positionInFresh.get(b) ?? 0));
 
     const merged: string[] = [...priorOrder];
+    // Indices, within `merged`, of new services already inserted this loop — kept in step
+    // with `merged` itself (bumped whenever a later splice lands at or before one) so a new
+    // service with no edge at all to its new siblings still lands after whichever of them
+    // addedSorted (the fresh Kahn order) already placed, instead of only being bounded by
+    // edges to the unchanged services.
+    const insertedNewIndices: number[] = [];
     for (const path of addedSorted) {
       if (cycle.includes(path)) continue;
 
@@ -273,7 +279,7 @@ export function detect(workspaceRoot: string): DetectResult {
       for (let i = 0; i < merged.length; i++) {
         if (edges.some((e) => e.from === path && e.to === merged[i])) lastProviderIndex = i;
       }
-      const lowerBound = lastProviderIndex + 1;
+      const lastNewIndex = insertedNewIndices.length > 0 ? Math.max(...insertedNewIndices) : -1;
 
       // Upper bound: the first already-placed consumer of `path`, if any (otherwise the
       // tail of `merged`) — the last position `path` could occupy without landing after
@@ -286,12 +292,26 @@ export function detect(workspaceRoot: string): DetectResult {
         }
       }
 
+      // Prefer keeping `path` after every new service addedSorted already placed before it
+      // (process order), but only when that still fits under the upper bound; otherwise fall
+      // back to the edge-only lower bound so a genuine conflict is still resolved as above.
+      const providerLowerBound = lastProviderIndex + 1;
+      const processLowerBound = Math.max(providerLowerBound, lastNewIndex + 1);
+      const lowerBound = processLowerBound <= upperBound ? processLowerBound : providerLowerBound;
+
       // Insert at the lower bound when it's consistent with the upper bound (the normal
-      // case). On a conflict (lowerBound > upperBound: a consumer was already placed
-      // before all of `path`'s providers), providers still win — `path` goes right after
-      // them regardless, which is the same lowerBound position either way.
-      const insertAt = lowerBound <= upperBound ? lowerBound : lastProviderIndex + 1;
+      // case): that satisfies every edge `path` has to an already-placed service. On a
+      // conflict (lowerBound > upperBound: an already-placed consumer of `path` sits
+      // before an already-placed provider of `path`, which only the prior order's fixed
+      // positions make unsatisfiable), prefer the upper bound instead — `path` lands
+      // before its earliest consumer, since a consumer missing its dependency is the
+      // more visible break than `path` landing ahead of one of its own providers.
+      const insertAt = lowerBound <= upperBound ? lowerBound : upperBound;
       merged.splice(insertAt, 0, path);
+      for (let i = 0; i < insertedNewIndices.length; i++) {
+        if (insertedNewIndices[i]! >= insertAt) insertedNewIndices[i]!++;
+      }
+      insertedNewIndices.push(insertAt);
     }
     const cyclePaths = cycle.filter((p) => currentSet.has(p));
     finalOrder = [...merged, ...cyclePaths.filter((p) => !merged.includes(p))];
