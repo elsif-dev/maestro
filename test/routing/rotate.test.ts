@@ -409,3 +409,19 @@ test("#514: a non-finite override rate never yields a NaN ordering, and a zero r
   });
   assert.deepEqual(result.order.map((x) => x.tier.name), ["a", "b"]);
 });
+
+for (const [label, weight] of [["negative", -2], ["infinite", Number.POSITIVE_INFINITY], ["NaN", Number.NaN]] as const) {
+  test(`#514: a ${label} stored override weight sorts its runtime last instead of first`, () => {
+    const now = 1_792_620_000_000;
+    const a = tier("a", "codex", ["a"]);
+    const b = tier("b", "claude", ["b"]);
+    const tiers = [a, b];
+    const win = (r: string) => [r, { runtime: r, source: "cli" as const, at: now, windows: [{ name: "7d", usedPct: 0.5, resetsAt: now + 100 * H }] }] as const;
+    // a carries no load, so with a sane weight it would come first.
+    const usage = [usageRow("claude", "b", "b", 1, 1, 5_000_000)];
+    const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), usage, new Set(["codex", "claude"]), tiers, "rotation", {
+      now, overrides: new Map([["codex", weight]]), snapshots: new Map([win("codex"), win("claude")]),
+    });
+    assert.deepEqual(result.order.map((x) => x.tier.name), ["b", "a"]);
+  });
+}

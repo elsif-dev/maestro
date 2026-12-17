@@ -152,7 +152,9 @@ export function rotate(
       // zero rate (rate-limited or exhausted) sorts last. Ties prefer the higher rate,
       // then keep the load order (model load, ladder, model index).
       const share = (m: (typeof measured)[number]) => {
-        if (!(m.rate.ratePerHour > 0)) return Number.POSITIVE_INFINITY;
+        // tune rejects non-positive and non-finite overrides; still never let a bad stored
+        // weight sort first or yield NaN.
+        if (!(Number.isFinite(m.rate.ratePerHour) && m.rate.ratePerHour > 0)) return Number.POSITIVE_INFINITY;
         const s = prepaid[m.idx]!.runtimeLoad / m.rate.ratePerHour;
         return Number.isNaN(s) ? Number.POSITIVE_INFINITY : s;
       };
