@@ -165,6 +165,13 @@ function renderWorkspaceDetect(cwd: string, result: ReturnType<typeof detect>): 
   lines.push("");
   lines.push(result.cycle.length ? `cycle: ${result.cycle.join(", ")}` : "cycle: (none)");
   lines.push("");
+  lines.push("order conflicts:");
+  if (result.orderConflicts.length === 0) {
+    lines.push("  (none)");
+  } else {
+    for (const conflict of result.orderConflicts) lines.push(`  ${conflict.from} -> ${conflict.to}: ${conflict.reason}`);
+  }
+  lines.push("");
   const docsHomeRel = relative(cwd, result.docsHome) || ".";
   lines.push(`docs_home: ${docsHomeRel}/`);
   return lines.join("\n") + "\n";

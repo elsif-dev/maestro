@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { seed } from "../../scripts/seed-workspace-signoff.ts";
@@ -46,4 +46,24 @@ test("seed() called twice does not accumulate leftovers from the first run", () 
   assert.equal(existsSync(second.cloneUrl), true);
 
   assert.deepEqual(secondListing, firstListing);
+});
+
+// Bounce 4: seed() must not rm -rf a destination it did not create. An empty destination or a
+// prior seed() output (marked by its own marker file) can be safely replaced, but a destination
+// with unrelated content must be left alone and reported as a clear error.
+test("seed() refuses to replace a non-empty destination it did not create", () => {
+  const destination = join(tempDir("maestro-seed-workspace-signoff-"), "signoff");
+  mkdirSync(destination, { recursive: true });
+  writeFileSync(join(destination, "important.txt"), "do not delete me\n");
+
+  assert.throws(() => seed(destination), /seed-workspace-signoff/);
+  assert.equal(existsSync(join(destination, "important.txt")), true, "unrelated content must survive the refused seed()");
+});
+
+test("seed() accepts an empty destination directory", () => {
+  const destination = join(tempDir("maestro-seed-workspace-signoff-"), "signoff");
+  mkdirSync(destination, { recursive: true });
+
+  const result = seed(destination);
+  assert.equal(existsSync(result.workspace), true);
 });

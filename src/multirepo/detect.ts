@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { parse } from "yaml";
 import { isValidGitMarker } from "./git-marker.ts";
-import type { DependencyEdge, DetectedService, DetectResult } from "./types.ts";
+import type { DependencyEdge, DetectedService, DetectResult, OrderConflict } from "./types.ts";
 
 function serviceName(servicePath: string): string {
   return servicePath.split("/").pop()!;
@@ -146,6 +146,99 @@ function stronglyConnectedComponents(nodes: string[], edges: DependencyEdge[]): 
   return components;
 }
 
+/** True if `to` is reachable from `from` by following `adjacency`'s "depends on" edges. */
+function reachable(adjacency: Map<string, Set<string>>, from: string, to: string): boolean {
+  const seen = new Set<string>();
+  const stack = [from];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node === to) return true;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    for (const next of adjacency.get(node) ?? []) stack.push(next);
+  }
+  return false;
+}
+
+/** Merges a prior confirmed order with fresh edges via a constrained topological sort, valid
+ * by construction: the graph is the fresh edges (restricted to `nodes`) plus chain edges
+ * between consecutive services of `priorOrder`, so unchanged services keep their exact prior
+ * relative order. A fresh edge that would create a cycle against that chain is dropped and
+ * reported in `orderConflicts` instead of silently broken or thrown; the chain always wins.
+ * Kahn's algorithm resolves ties among ready nodes with newly added services first
+ * (alphabetical), then unchanged services (at most one is ever ready at a time, since the
+ * chain fixes their relative order). */
+function mergeOrder(
+  nodes: string[],
+  freshEdges: DependencyEdge[],
+  priorOrder: string[],
+  added: string[],
+): { order: string[]; orderConflicts: OrderConflict[] } {
+  const nodeSet = new Set(nodes);
+  const adjacency = new Map<string, Set<string>>(nodes.map((n) => [n, new Set<string>()]));
+
+  for (let i = 0; i + 1 < priorOrder.length; i++) {
+    adjacency.get(priorOrder[i + 1]!)!.add(priorOrder[i]!);
+  }
+
+  const addedSet = new Set(added);
+  const freshByPair = new Map<string, DependencyEdge>();
+  for (const edge of freshEdges) {
+    if (!nodeSet.has(edge.from) || !nodeSet.has(edge.to) || edge.from === edge.to) continue;
+    freshByPair.set(`${edge.from}\u0000${edge.to}`, edge);
+  }
+  // Try edges whose consumer (`from`) is an already-placed/unchanged service first, and edges
+  // whose consumer is a newly added service last: on a conflict this prefers keeping a new
+  // service before its earliest existing consumer over keeping it after its own provider.
+  const sortedFresh = [...freshByPair.values()].sort((a, b) => {
+    const rank = (e: DependencyEdge) => (addedSet.has(e.from) ? 1 : 0);
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    return a.from === b.from ? a.to.localeCompare(b.to) : a.from.localeCompare(b.from);
+  });
+
+  const orderConflicts: OrderConflict[] = [];
+  for (const edge of sortedFresh) {
+    const deps = adjacency.get(edge.from)!;
+    if (deps.has(edge.to)) continue;
+    if (reachable(adjacency, edge.to, edge.from)) {
+      orderConflicts.push({
+        from: edge.from,
+        to: edge.to,
+        reason: `kept the confirmed order instead of ${serviceName(edge.from)} depending on ${serviceName(edge.to)} (${edge.reason})`,
+      });
+      continue;
+    }
+    deps.add(edge.to);
+  }
+
+  const inDegree = new Map(nodes.map((n) => [n, adjacency.get(n)!.size]));
+  const dependents = new Map<string, string[]>(nodes.map((n) => [n, []]));
+  for (const n of nodes) {
+    for (const dep of adjacency.get(n)!) dependents.get(dep)!.push(n);
+  }
+
+  const placed = new Set<string>();
+  const result: string[] = [];
+  for (;;) {
+    const ready = nodes.filter((n) => !placed.has(n) && inDegree.get(n) === 0);
+    if (ready.length === 0) break;
+    ready.sort((a, b) => {
+      const rank = (n: string) => (addedSet.has(n) ? 0 : 1);
+      const diff = rank(a) - rank(b);
+      return diff !== 0 ? diff : a.localeCompare(b);
+    });
+    const next = ready[0]!;
+    placed.add(next);
+    result.push(next);
+    for (const dependent of dependents.get(next) ?? []) {
+      inDegree.set(dependent, inDegree.get(dependent)! - 1);
+    }
+  }
+
+  return { order: result, orderConflicts };
+}
+
 function kahn(nodes: string[], edges: DependencyEdge[]): string[] {
   const nodeSet = new Set(nodes);
   const inDegree = new Map(nodes.map((p) => [p, 0]));
@@ -211,8 +304,16 @@ function readExistingConfig(workspaceRoot: string): ExistingWorkspaceConfig | un
   try {
     const parsed = parse(readFileSync(path, "utf8"));
     if (!parsed || typeof parsed !== "object") return undefined;
-    const services = (parsed as Record<string, unknown>).services;
-    if (!Array.isArray(services) || !services.every((s) => typeof s === "string")) return undefined;
+    const rawServices = (parsed as Record<string, unknown>).services;
+    if (!Array.isArray(rawServices) || !rawServices.every((s) => typeof s === "string")) return undefined;
+    // A hand-edited workspace.yml could carry a duplicate path; keep only its first occurrence
+    // so a duplicate never builds a self-edge in the prior-order chain.
+    const seen = new Set<string>();
+    const services = rawServices.filter((s) => {
+      if (seen.has(s)) return false;
+      seen.add(s);
+      return true;
+    });
 
     const docsHome = (parsed as Record<string, unknown>).docs_home;
     const stackIdleTimeout = (parsed as Record<string, unknown>).stack_idle_timeout;
@@ -249,6 +350,7 @@ export function detect(workspaceRoot: string): DetectResult {
   const existing = readExistingConfig(workspaceRoot);
   let finalOrder = proposedOrder;
   let diff: DetectResult["diff"];
+  let orderConflicts: OrderConflict[] = [];
 
   if (existing) {
     const priorPaths = existing.services;
@@ -260,61 +362,15 @@ export function detect(workspaceRoot: string): DetectResult {
     const unchanged = priorPaths.filter((p) => currentSet.has(p)).sort((a, b) => a.localeCompare(b));
     diff = { added, removed, unchanged };
 
-    const priorOrder = priorPaths.filter((p) => currentSet.has(p));
-    const positionInFresh = new Map(proposedOrder.map((p, i) => [p, i]));
-    const addedSorted = [...added].sort((a, b) => (positionInFresh.get(a) ?? 0) - (positionInFresh.get(b) ?? 0));
-
-    const merged: string[] = [...priorOrder];
-    // Indices, within `merged`, of new services already inserted this loop — kept in step
-    // with `merged` itself (bumped whenever a later splice lands at or before one) so a new
-    // service with no edge at all to its new siblings still lands after whichever of them
-    // addedSorted (the fresh Kahn order) already placed, instead of only being bounded by
-    // edges to the unchanged services.
-    const insertedNewIndices: number[] = [];
-    for (const path of addedSorted) {
-      if (cycle.includes(path)) continue;
-
-      // Lower bound: one position past the last already-placed provider of `path`.
-      let lastProviderIndex = -1;
-      for (let i = 0; i < merged.length; i++) {
-        if (edges.some((e) => e.from === path && e.to === merged[i])) lastProviderIndex = i;
-      }
-      const lastNewIndex = insertedNewIndices.length > 0 ? Math.max(...insertedNewIndices) : -1;
-
-      // Upper bound: the first already-placed consumer of `path`, if any (otherwise the
-      // tail of `merged`) — the last position `path` could occupy without landing after
-      // a node that depends on it.
-      let upperBound = merged.length;
-      for (let i = 0; i < merged.length; i++) {
-        if (edges.some((e) => e.from === merged[i] && e.to === path)) {
-          upperBound = i;
-          break;
-        }
-      }
-
-      // Prefer keeping `path` after every new service addedSorted already placed before it
-      // (process order), but only when that still fits under the upper bound; otherwise fall
-      // back to the edge-only lower bound so a genuine conflict is still resolved as above.
-      const providerLowerBound = lastProviderIndex + 1;
-      const processLowerBound = Math.max(providerLowerBound, lastNewIndex + 1);
-      const lowerBound = processLowerBound <= upperBound ? processLowerBound : providerLowerBound;
-
-      // Insert at the lower bound when it's consistent with the upper bound (the normal
-      // case): that satisfies every edge `path` has to an already-placed service. On a
-      // conflict (lowerBound > upperBound: an already-placed consumer of `path` sits
-      // before an already-placed provider of `path`, which only the prior order's fixed
-      // positions make unsatisfiable), prefer the upper bound instead — `path` lands
-      // before its earliest consumer, since a consumer missing its dependency is the
-      // more visible break than `path` landing ahead of one of its own providers.
-      const insertAt = lowerBound <= upperBound ? lowerBound : upperBound;
-      merged.splice(insertAt, 0, path);
-      for (let i = 0; i < insertedNewIndices.length; i++) {
-        if (insertedNewIndices[i]! >= insertAt) insertedNewIndices[i]!++;
-      }
-      insertedNewIndices.push(insertAt);
-    }
     const cyclePaths = cycle.filter((p) => currentSet.has(p));
-    finalOrder = [...merged, ...cyclePaths.filter((p) => !merged.includes(p))];
+    const cycleSet = new Set(cyclePaths);
+    const nonCycleNodes = services.map((s) => s.path).filter((p) => !cycleSet.has(p));
+    const priorOrder = priorPaths.filter((p) => currentSet.has(p) && !cycleSet.has(p));
+    const addedNonCycle = added.filter((p) => !cycleSet.has(p));
+
+    const merged = mergeOrder(nonCycleNodes, edges, priorOrder, addedNonCycle);
+    orderConflicts = merged.orderConflicts;
+    finalOrder = [...merged.order, ...cyclePaths];
   }
 
   const existingDocsHome = existing?.docs_home?.replace(/\/+$/, "");
@@ -332,5 +388,6 @@ export function detect(workspaceRoot: string): DetectResult {
     stackIdleTimeout: existing?.stack_idle_timeout,
     controllerCap: existing?.controller_cap ?? 5,
     diff,
+    orderConflicts,
   };
 }

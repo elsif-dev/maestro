@@ -111,6 +111,23 @@ test("S7 commit() throws before writing when docsHome is not a git checkout", ()
   assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
 });
 
+// Reviewer bounce: a plan with a duplicate services[].path must be rejected by
+// WorkspacePlanSchema before commit() writes anything — a duplicate would otherwise persist
+// into workspace.yml and make re-detect's prior-order chain self-cycle on that path.
+test("commit() rejects a plan with a duplicate service path before writing anything", () => {
+  const fixture = makeWorkspaceFixture();
+  const plan: WorkspacePlan = {
+    services: [
+      { path: "services/api", include: true },
+      { path: "services/web", include: true },
+      { path: "services/api", include: true },
+    ],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)), /services\/api/);
+  assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
+});
+
 test("commit() rejects unsafe service paths before writing workspace files", () => {
   for (const path of ["services/../../outside", "../x", "services/a/b", "/tmp/service"]) {
     const fixture = makeWorkspaceFixture();

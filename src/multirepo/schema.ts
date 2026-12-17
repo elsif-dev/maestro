@@ -14,4 +14,16 @@ export const WorkspacePlanSchema = z.object({
   docsHome: z.string(),
   stackIdleTimeout: z.number().int().positive().optional(),
   controllerCap: z.number().int().positive().optional(), // default 5, applied by commit()
+}).superRefine((plan, ctx) => {
+  const seen = new Set<string>();
+  for (const [index, service] of plan.services.entries()) {
+    if (seen.has(service.path)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Duplicate service path "${service.path}" in services[]`,
+        path: ["services", index, "path"],
+      });
+    }
+    seen.add(service.path);
+  }
 });

@@ -372,6 +372,118 @@ test("re-detect inserts a new consumer after an existing late provider", () => {
   assert.equal(position.get("services/shared"), 2);
 });
 
+// PR #516 (bounce 4): re-detect's merge must be a constrained topological sort, valid by
+// construction, not a greedy insertion. A new provider/consumer pair must land wherever it
+// satisfies both its own edges and the prior relative order of every unchanged service — and
+// the result must be deterministic across repeated calls.
+test("re-detect places a new provider/consumer pair consistent with fresh edges and the prior order, deterministically", () => {
+  const fixture = makeWorkspaceFixture();
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  const webPkg = join(fixture.services.web, "package.json");
+  const webCurrent = JSON.parse(readFileSync(webPkg, "utf8"));
+  delete webCurrent.openapi;
+  writeFileSync(webPkg, `${JSON.stringify(webCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.web, "add", "-A");
+  fixture.git(fixture.services.web, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drop openapi");
+
+  // `shared` becomes new relative to the prior order [api, web]: it already provides web (web
+  // depends on shared by default in the fixture) and now also consumes api.
+  const sharedDir = fixture.services.shared;
+  const sharedPkg = join(sharedDir, "package.json");
+  writeFileSync(sharedPkg, `${JSON.stringify({ name: "@acme/shared", version: "0.0.0", dependencies: { "@acme/api": "0.0.0" } }, null, 2)}\n`);
+  fixture.git(sharedDir, "add", "-A");
+  fixture.git(sharedDir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "shared depends on api");
+
+  const workerDir = join(fixture.servicesDir, "worker2");
+  mkdirSync(workerDir, { recursive: true });
+  fixture.git(workerDir, "init", "-q", "-b", "main");
+  writeFileSync(join(workerDir, "package.json"), `${JSON.stringify({
+    name: "@acme/worker2",
+    version: "0.0.0",
+    dependencies: { "@acme/shared": "0.0.0" },
+  }, null, 2)}\n`);
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/api", "services/web"],
+    docs_home: "docs/",
+  }));
+
+  const first = detect(fixture.workspace);
+  const second = detect(fixture.workspace);
+  assert.deepEqual(first.order, second.order, "the merge must be deterministic");
+
+  assert.deepEqual(first.diff!.added.sort(), ["services/shared", "services/worker2"]);
+  assert.deepEqual(first.diff!.unchanged.sort(), ["services/api", "services/web"]);
+  assert.deepEqual(first.orderConflicts, [], "every edge here is satisfiable; no conflict expected");
+
+  const position = new Map(first.order.map((path, index) => [path, index]));
+  assert.ok(position.get("services/api")! < position.get("services/shared")!, "shared depends on api");
+  assert.ok(position.get("services/shared")! < position.get("services/web")!, "web depends on shared");
+  assert.ok(position.get("services/shared")! < position.get("services/worker2")!, "worker2 depends on shared");
+  assert.ok(position.get("services/api")! < position.get("services/web")!, "api and web keep their prior relative order");
+});
+
+// PR #516 (bounce 4): when a prior confirmed order contradicts a freshly inferred edge, the
+// chain of unchanged services' prior relative order wins; the conflicting fresh edge is dropped
+// and reported in `orderConflicts` rather than silently violated or thrown.
+test("re-detect reports an order conflict and keeps the prior order when a fresh edge contradicts it", () => {
+  const fixture = makeWorkspaceFixture();
+  rmSync(fixture.services.worker, { recursive: true, force: true });
+
+  const webPkg = join(fixture.services.web, "package.json");
+  const webCurrent = JSON.parse(readFileSync(webPkg, "utf8"));
+  delete webCurrent.openapi;
+  writeFileSync(webPkg, `${JSON.stringify(webCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.web, "add", "-A");
+  fixture.git(fixture.services.web, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drop openapi");
+
+  // web now depends on api directly — a fresh edge that contradicts the prior order [web, api].
+  webCurrent.dependencies = { "@acme/api": "0.0.0" };
+  writeFileSync(webPkg, `${JSON.stringify(webCurrent, null, 2)}\n`);
+  fixture.git(fixture.services.web, "add", "-A");
+  fixture.git(fixture.services.web, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "web depends on api");
+
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/web", "services/api"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.deepEqual(result.diff!.added.sort(), ["services/shared"]);
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/web"]);
+  assert.deepEqual(result.order.filter((p) => p !== "services/shared"), ["services/web", "services/api"],
+    "the prior relative order of web, api must survive the conflict");
+
+  assert.equal(result.orderConflicts.length, 1);
+  assert.equal(result.orderConflicts[0]!.from, "services/web");
+  assert.equal(result.orderConflicts[0]!.to, "services/api");
+  assert.match(result.orderConflicts[0]!.reason, /\S/);
+});
+
+// Reviewer bounce: a hand-edited workspace.yml can carry a duplicate services[] path even
+// though commit() now rejects writing one. detect() must de-duplicate (keep the first
+// occurrence) so the duplicate never builds a self-edge in the prior-order chain and the
+// service appears exactly once in the proposed order.
+test("detect() de-duplicates a hand-edited workspace.yml's services, keeping the service once in order", () => {
+  const fixture = makeWorkspaceFixture();
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/api", "services/shared", "services/api", "services/web"],
+    docs_home: "docs/",
+  }));
+
+  const result = detect(fixture.workspace);
+
+  assert.deepEqual(result.diff!.unchanged.sort(), ["services/api", "services/shared", "services/web"]);
+  assert.deepEqual(result.diff!.added, ["services/worker"]);
+  assert.equal(result.order.filter((p) => p === "services/api").length, 1, "api must appear exactly once in order");
+  assert.deepEqual([...result.order].sort(), ["services/api", "services/shared", "services/web", "services/worker"]);
+});
+
 // Issue 2: a structurally invalid workspace.yml must not make detect() throw; a malformed
 // `services` field (not an array of strings) is treated as no prior state at all.
 test("detect() treats a workspace.yml with a malformed `services` field as absent", () => {

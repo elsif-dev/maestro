@@ -20,6 +20,13 @@ export type DetectResult = {
   stackIdleTimeout?: number; // carried over from an existing workspace.yml, else absent
   controllerCap: number; // carried over from an existing workspace.yml, else the schema default (5)
   diff?: { added: string[]; removed: string[]; unchanged: string[] }; // present only when workspace.yml already existed
+  orderConflicts: OrderConflict[]; // fresh edges dropped because they contradicted the prior confirmed order; [] when none
+};
+
+export type OrderConflict = {
+  from: string; // the dropped edge's consumer
+  to: string; // the dropped edge's provider
+  reason: string; // human-readable explanation of why the edge was dropped
 };
 
 export type WorkspacePlan = {
