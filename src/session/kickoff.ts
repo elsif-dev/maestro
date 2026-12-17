@@ -1,6 +1,7 @@
 import type { SessionDeps } from "./deps.ts";
 import type { Ctx } from "../dispatch/launch.ts";
 import { listWorktrees } from "./enumerate.ts";
+import { promoteIfMerged, queueDisabledResult } from "../queue/ops.ts";
 
 const LEASE_MS = 120_000;
 const WORK_BUDGET_MS = 90_000;
@@ -19,7 +20,8 @@ function decodeCursor(value: string): KickoffCursor {
 
 export async function kickoff(
   deps: SessionDeps, ctx: Ctx, o?: { cursor?: string },
-): Promise<{ busy: true } | { done: boolean; next?: string; reopened: Reopened[]; skipped: Skipped[]; sessionId?: number }> {
+): Promise<{ busy: true } | { done: boolean; next?: string; reopened: Reopened[]; skipped: Skipped[]; sessionId?: number;
+  driver?: { state: "disabled"; next_step: string } }> {
   const owner = `kickoff:${deps.clock.now()}:${Math.random()}`;
   const acquired = ctx.store.sessionLock.acquire(owner, deps.clock.now(), LEASE_MS);
   if (!acquired) return { busy: true };
@@ -50,10 +52,16 @@ export async function kickoff(
       reopened.push({ branch: worktree.branch, prompt });
     }
 
+    const disabled = queueDisabledResult(ctx);
+    if (disabled) return { done: true, reopened, skipped, sessionId, driver: { state: "disabled", next_step: disabled.next_step } };
+
     const queue = await deps.queueDriver.status();
     // A wrap-up stop leaves in-flight entries (testing, reviewing, ...) as well as queued ones.
     const live = ["queued", "integrating", "testing", "reviewing", "merging"];
     if (queue.entries.some(entry => live.includes(entry.state))) await deps.queueDriver.resume();
+    for (const entry of queue.entries) {
+      if (entry.state === "awaiting_human_merge") await promoteIfMerged(ctx, entry);
+    }
     return { done: true, reopened, skipped, sessionId };
   } finally {
     ctx.store.sessionLock.release(owner);

@@ -484,6 +484,38 @@ merge_queue:
   eta_fallback_s: 1080
 ```
 
+### Feature toggles
+
+Use `features` in `.maestro/config.yml` to control Maestro's merge queue and automatic PR merge. Both default to `true`; `config.local.yml` overrides each key independently:
+
+```yaml
+features:
+  merge_queue: true
+  auto_merge: false
+```
+
+Values resolve in this order: `default < auto-detected < config.yml < config.local.yml`. GitHub-native merge-queue detection can turn `merge_queue` off automatically; an explicit configuration value takes precedence.
+
+| `merge_queue` | `auto_merge` | Behavior |
+| --- | --- | --- |
+| on | on | Enqueue and process PRs through Maestro's merge queue; `pr_merge` can merge when its other gates pass. |
+| on | off | Enqueue as usual; the queue integrates, tests and reviews one PR at a time. A PR that passes every other gate waits in `awaiting_human_merge`, and `merge_queue_wait` / queue status report `ready for human merge` until a human merges it. A batch that was already open when `auto_merge` was turned off bounces its members with a re-enqueue reason. |
+| off | on | Queue operations are disabled; merge directly with `pr_merge` / `maestro pr merge`, subject to all gates. |
+| off | off | The controller stops at green, reports ready for human merge, and waits for a human to merge. |
+
+The `user_requested` field on the `pr_merge` tool, or `maestro pr merge --user-requested`, lets a human explicitly request a merge while `auto_merge` is off. All other merge gates still run. Skills and agents never set `user_requested` or pass `--user-requested` themselves; only a human's own direct call does.
+
+`maestro configure check` and the `configure_check` tool probe GitHub's repository rules endpoint and GraphQL `mergeQueue` field. The result is cached in `.maestro/merge-queue-detect.json`; probe errors preserve the previous result. The session-start hook refreshes detection at most every 15 minutes. `configure check` warns that both queues are active when `features.merge_queue: true` is set explicitly while GitHub's merge queue is detected; it also warns when a previously detected GitHub queue is no longer found. When GitHub's merge queue is detected and `auto_merge` is on, controllers hand the PR to GitHub's queue with `gh pr merge --auto`, then `pr_watch {until: "merged"}`. When `auto_merge` is off, they report "ready for human merge" and wait with `pr_watch {until: "merged"}`.
+
+Inspect resolved values with `maestro features`, `maestro features --json`, the `features_list` tool, or `/maestro:features`. The text view shows the value, source and detection note when present; new registered toggles appear automatically:
+
+```text
+merge_queue: off (auto-detected) GitHub merge queue detected on main
+auto_merge:  off (config.local.yml)
+```
+
+The registry currently defines `merge_queue` and `auto_merge` and leaves room for later toggles.
+
 Add `merge-queue:solo` by hand or from a feature controller when a PR, such as one carrying a migration, should be tested alone. The queue reads this label and never adds or removes it: mirroring and reconcile manage only `merge-queue` and `merge-queue:on-deck`. A `merge-queue:solo` head has a window of one; a later solo entry stops the window before it. It is defined in `src/queue/window.ts`.
 
 Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`, `dequeue`, `resume`, and `wait`.
@@ -787,11 +819,11 @@ billing:
 
 Grok's live probe runs during dispatch and MCP `tune`; CLI `maestro tune` skips it as described above. A runtime with no usable snapshot and no configured `budget` shows `source: none` in the table and keeps its position in load-order rotation — it is never budget-ranked. Snapshots at least six hours old are stale: the table marks them `stale`, shows their previous binding-window details, and leaves their proposed share unavailable. Rotation does not use stale snapshots to rank budgets.
 
-The ranking metric, `R`, is each runtime's *share of budget left, divided by hours until that budget resets* — not just how much is left, but how fast it needs to be spent before the window closes, using whichever of a runtime's windows is tightest (the **binding window**). A runtime close to reset with headroom left ranks ahead of one with more headroom but days to go, since it has less time to use what it has.
+The ranking metric, `R`, is each runtime's *share of budget left, divided by hours until that budget resets* — not just how much is left, but how fast it needs to be spent before the window closes, using whichever of a runtime's windows is tightest (the **binding window**). A runtime close to reset with headroom left ranks ahead of one with more headroom but days to go, since it has less time to use what it has. The near-reset boost is damped: a window never counts as resetting sooner than 24 hours away, or its full length if that is shorter (so a 5h window's `R` never exceeds its remaining share over 5h). Without the floor, `R` would grow without bound as a reset nears.
 
 Worked example: grok is 5% used on a 7d window with 1 day (24h) left: `R = (1 - 0.05) / 24 ≈ 0.0396/h`. Codex is 50% used on a 7d window with 168h left: `R = 0.5 / 168 ≈ 0.00298/h`. Claude has two windows — 5h at 20% used with 2h left, and 7d at 68% used with 120h left — and takes the lower of the two: `min(0.8/2, 0.32/120) = min(0.4, 0.00267) ≈ 0.00267/h`, bound by its 7d window. Normalized against each other, grok ends up with roughly 88% of the proposed share, codex roughly 7%, claude roughly 6% — grok dominates even though it's the *least*-used of the three, because it's also the closest to losing its headroom. A runtime within `rotate()`'s existing rate-limit cooldown is treated as `R = 0` regardless of its windows, until the cooldown expires or the window resets.
 
-This runs automatically on every dispatch pick, not just when you run the command: `rotate()` reorders only subscription candidates with a usable budget signal, trading places with each other by descending `R`. Free tiers and subscription runtimes with no usable signal keep their existing load-order position — a budgeted runtime can move ahead of or behind another measured one, but never crosses a free tier or an unmeasured runtime. API-billed runtimes are unaffected and stay last, as elsewhere in rotation. `tier_reason`/`why` gains a `; budget R: ...` suffix listing subscription runtimes in post-reorder order, even when no candidate moved. Each entry gives its measured daily rate and window age, or `rate-limited`, `stale (<age>)`, `reset` or `no data` when it cannot be measured.
+This runs automatically on every dispatch pick, not just when you run the command: `rotate()` reorders only subscription candidates with a usable budget signal, trading places with each other by ascending 24h runtime token load divided by `R`. `R` therefore weights the load rather than overriding it: each runtime's load settles in proportion to its `R`, so a runtime with twice the `R` takes about twice the work, and a lower-`R` runtime with budget left still gets its share. Ties go to the higher `R`, then the usual load order. A runtime with `R = 0` (rate-limited or exhausted) sorts last among them. Free tiers and subscription runtimes with no usable signal keep their existing load-order position — a budgeted runtime can move ahead of or behind another measured one, but never crosses a free tier or an unmeasured runtime. API-billed runtimes are unaffected and stay last, as elsewhere in rotation. `tier_reason`/`why` gains a `; budget R: ...` suffix listing subscription runtimes in post-reorder order, even when no candidate moved. Each entry gives its measured daily rate and window age, or `rate-limited`, `stale (<age>)`, `reset` or `no data` when it cannot be measured.
 
 An override set with `--set` multiplies `R` directly (`--set codex=2` doubles codex's effective rate) and lives in the store, so it survives until `--clear`, not in `.maestro/config.yml`.
 

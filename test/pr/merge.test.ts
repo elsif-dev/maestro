@@ -102,7 +102,7 @@ test("unexpected feature resolution errors fail docs-approved after all gates ru
   assert.match(result.gates.find(g => g.name === "docs-approved")!.detail, /EISDIR/);
   assert.equal(result.gates.find(g => g.name === "docs-approved")!.ok, false);
   assert.equal(result.gates.find(g => g.name === "reviewer")?.ok, true);
-  assert.equal(result.gates.length, 8);
+  assert.equal(result.gates.length, 9);
   assert.equal(f.fake.calls().filter(c => c.argv.includes("PUT")).length, 0);
 });
 
@@ -115,7 +115,7 @@ test("git diff errors fail pr-open after all gates run", async t => {
   assert.equal(result.gates.filter(g => g.name === "pr-open").length, 1);
   assert.match(result.gates.find(g => g.name === "pr-open")!.detail, /^cannot diff missing-base\.\.\.HEAD: fatal:/);
   assert.equal(result.gates.find(g => g.name === "reviewer")?.ok, true);
-  assert.equal(result.gates.length, 8);
+  assert.equal(result.gates.length, 9);
   assert.equal(f.fake.calls().filter(c => c.argv.includes("PUT")).length, 0);
 });
 
@@ -202,7 +202,7 @@ test("F5: ordinary solo merge result retains its JSON keys and gate sequence", a
   const f = fixture(t);
   const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
   assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(result))), ["mergeable", "merged", "kind", "pr", "url", "head", "gates", "issues"]);
-  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer"]);
+  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "auto_merge"]);
   assert.equal(result.gates.some(g => "error" in g), false);
 });
 
@@ -277,4 +277,55 @@ test("#346: dry run reports no issues when the PR closes nothing and none is lin
   f.p.store.muxState.delete("worktree", f.p.root);
   const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
   assert.deepEqual(result.issues, []);
+});
+
+test("S7: auto_merge disabled refuses pr_merge without user_requested, with human hand-off wording", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.featureFlags = { auto_merge: false };
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: f.fake.bin });
+  assert.equal(result.merged, false);
+  const gate = result.gates.find(g => g.name === "auto_merge");
+  assert.ok(gate, `expected an auto_merge gate, got ${JSON.stringify(result.gates)}`);
+  assert.equal(gate?.ok, false);
+  assert.equal(gate?.detail, "auto_merge is disabled; hand off to a human to merge (a human may run pr merge --user-requested)");
+  assert.equal(f.fake.calls().filter(c => c.argv.includes("PUT")).length, 0);
+});
+
+test("S7: auto_merge disabled also refuses on a dry run", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.featureFlags = { auto_merge: false };
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.equal(result.mergeable, false);
+  assert.equal(result.gates.find(g => g.name === "auto_merge")?.ok, false);
+});
+
+test("S7: a dry run with auto_merge disabled alongside another failing gate reports both, plus a passing sibling, among all 9 gates", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.featureFlags = { auto_merge: false };
+  f.fake.set({ pulls: [{ ...f.fake.state().pulls![0]!, draft: true }] });
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.equal(result.gates.length, 9);
+  assert.equal(result.gates.find(g => g.name === "auto_merge")?.ok, false);
+  assert.equal(result.gates.find(g => g.name === "pr-open")?.ok, false);
+  assert.equal(result.gates.find(g => g.name === "mergeable")?.ok, true, "a passing sibling gate still runs and reports ok alongside the two failures");
+  assert.equal(result.merged, false);
+});
+
+test("S8: user_requested bypasses only the auto_merge gate and the merge proceeds when every other gate passes", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.featureFlags = { auto_merge: false };
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: f.fake.bin, userRequested: true });
+  assert.equal(result.gates.find(g => g.name === "auto_merge")?.ok, true);
+  assert.ok(result.gates.every(g => g.ok), JSON.stringify(result.gates));
+  assert.equal(result.merged, true);
+});
+
+test("S8: user_requested does not bypass an unrelated failing gate", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.featureFlags = { auto_merge: false };
+  f.fake.set({ pulls: [{ ...f.fake.state().pulls![0]!, draft: true }] });
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: f.fake.bin, userRequested: true });
+  assert.equal(result.gates.find(g => g.name === "auto_merge")?.ok, true);
+  assert.equal(result.gates.find(g => g.name === "pr-open")?.ok, false);
+  assert.equal(result.merged, false);
 });

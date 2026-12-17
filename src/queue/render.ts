@@ -38,11 +38,13 @@ function statusEntryLine(entry: StatusEntry): string {
   const progress = entry.batch_progress ? `  (${entry.batch_progress.member_index} of ${entry.batch_progress.total})` : "";
   const eta = entry.position !== undefined && entry.eta_s !== undefined
     ? `  position=${entry.position}  eta_s=${entry.eta_s} ${formatEtaHint(entry.eta_s)}` : "";
-  return `${label}${batch}${progress}${eta}`;
+  const nextStep = entry.next_step ? `  next_step=${redactQueueLine(entry.next_step)}` : "";
+  return `${label}${batch}${progress}${eta}${nextStep}`;
 }
 
 export function renderQueueStatus(out: QueueStatus): string {
-  const lines = [`driver: ${out.driver.state}${out.driver.reason ? ` (${redactQueueLine(out.driver.reason)})` : ""}${"next_step" in out.driver && out.driver.next_step ? `; ${redactQueueLine(out.driver.next_step)}` : ""}`];
+  const driverReason = "reason" in out.driver ? out.driver.reason : undefined;
+  const lines = [`driver: ${out.driver.state}${driverReason ? ` (${redactQueueLine(driverReason)})` : ""}${"next_step" in out.driver && out.driver.next_step ? `; ${redactQueueLine(out.driver.next_step)}` : ""}`];
   lines.push(...out.entries.map(statusEntryLine));
   if (out.entries.some(entry => entry.batch_activity === "restacked on external main tree; new QA required")) {
     lines.push("No member was bounced. No further merge until the new batch QA is green.");

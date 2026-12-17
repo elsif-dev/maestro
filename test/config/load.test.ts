@@ -116,6 +116,28 @@ test("merge queue config rejects invalid values and unknown keys", () => {
   assert.ok(errors(BASE + "merge_queue: {unexpected: true}\n").some((e) => e.includes("merge_queue") && e.includes("unexpected")));
 });
 
+test("S1: featureFlags default merge_queue and auto_merge to true, honor an explicit false, and config.local.yml overrides each independently", () => {
+  assert.deepEqual(loadConfig(repoWith(BASE)).featureFlags, { merge_queue: true, auto_merge: true });
+  assert.deepEqual(loadConfig(repoWith(BASE + "features: {merge_queue: false}\n")).featureFlags, { merge_queue: false, auto_merge: true });
+  assert.deepEqual(
+    loadConfig(repoWith(BASE + "features: {merge_queue: false, auto_merge: false}\n", "features: {auto_merge: true}\n")).featureFlags,
+    { merge_queue: false, auto_merge: true },
+  );
+});
+
+test("S1: features resolutions appear in registry order on the loaded Config", () => {
+  const cfg = loadConfig(repoWith(BASE));
+  assert.deepEqual(cfg.features.map((f) => f.name).sort(), ["auto_merge", "merge_queue"].sort());
+  const mq = cfg.features.find((f) => f.name === "merge_queue");
+  assert.equal(mq?.value, true);
+  assert.equal(mq?.source, "default");
+});
+
+test("S2: an invalid features value is a path-qualified ConfigError", () => {
+  assert.ok(errors(BASE + "features: {merge_queue: notabool}\n").some((e) => e.includes("features.merge_queue")));
+  assert.ok(errors(BASE + "features: {bogus: true}\n").some((e) => e.includes("features") && e.includes("bogus")));
+});
+
 test("pr config accepts overrides and keeps other defaults", () => {
   assert.deepEqual(loadConfig(repoWith(BASE + "pr: {max_rounds: 5}\n")).pr, {
     max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, stuck_s: 1800, user_facing_paths: [],

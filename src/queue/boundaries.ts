@@ -77,13 +77,13 @@ export interface StackBoundary<Entry = { id: number; branch: string; worktree: s
 export type BatchMergeResult =
   | { kind: "closed" }
   | { kind: "handoff"; reason: "not_green" | "precondition" | "gate_refused" | "external_move" | "read_error" | "checks_pending" }
-  | { kind: "stop"; reason: "pending_comparison" | "confirmed_mismatch" | "uncertain_merge" };
+  | { kind: "stop"; reason: "pending_comparison" | "confirmed_mismatch" | "uncertain_merge" | "awaiting_human_merge" };
 
 export type MergeStackResult =
   | { kind: "merged" }
   | { kind: "closed" }
   | { kind: "handoff"; reason: "precondition" | "external_move" | "gate_refused" | "read_error" | "checks_pending" }
-  | { kind: "stop"; reason: "confirmed_mismatch" | "pending_comparison" | "uncertain_merge" };
+  | { kind: "stop"; reason: "confirmed_mismatch" | "pending_comparison" | "uncertain_merge" | "awaiting_human_merge" };
 
 export interface MergeBoundary {
   prMerge(member: QueueEntry): Promise<MergeResult>;

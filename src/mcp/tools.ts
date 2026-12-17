@@ -19,8 +19,7 @@ import { prCreate } from "../pr/create.ts";
 import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
-import { ensureQueueDriver } from "../queue/driver.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueResume, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
@@ -31,6 +30,7 @@ import { UxError } from "../ux/paths.ts";
 import { createWorktree, relinkWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 import { FeatureError } from "../feature/ref.ts";
+import { listFeatures } from "../config/features.ts";
 import { GateError, serializeGateError } from "../feature/gate-error.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
@@ -166,7 +166,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
     }) as typeof server.registerTool;
   }
 
-  server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
+  server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd, getCtx().env)));
 
   server.registerTool("feature_resolve", { description: "Resolve a PRD or feature reference.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => featureResolve(cwd, getCtx().env, a.ref)));
   server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string(), report_to: z.string().optional().describe("Claude session name of the session that started this work") }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref, ...(a.report_to !== undefined ? { reportTo: a.report_to } : {}) })));
@@ -339,8 +339,13 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
 
   server.registerTool("pr_merge", {
     description: "Evaluate every merge gate and merge the worktree's PR only when all pass.",
-    inputSchema: z.object({ dry_run: z.boolean().optional(), cwd: z.string().optional() }),
-  }, (a) => guarded(() => prMerge(getCtx(), { cwd: a.cwd ?? cwd, dryRun: a.dry_run })));
+    inputSchema: z.object({ dry_run: z.boolean().optional(), cwd: z.string().optional(), user_requested: z.boolean().optional().describe("Leave unset. Agents must not set this; only a human's own direct call may pass true.") }),
+  }, (a) => guarded(() => prMerge(getCtx(), { cwd: a.cwd ?? cwd, dryRun: a.dry_run, userRequested: a.user_requested })));
+
+  server.registerTool("features_list", {
+    description: "List Maestro's toggleable features with their effective value, source, and any note.",
+    inputSchema: z.object({}),
+  }, () => guarded(() => ({ features: listFeatures(getCtx().cfg.features) })));
 
   const queueState = z.enum(["queued", "integrating", "testing", "reviewing", "merging", "merged", "bounced", "failed", "dequeued"]);
 
@@ -357,7 +362,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   server.registerTool("merge_queue_resume", {
     description: "Resume or recover the singleton merge queue driver.",
     inputSchema: z.object({}),
-  }, () => guarded(() => ensureQueueDriver(getCtx(), undefined, { restartStalled: true, resumeAborted: true })));
+  }, () => guarded(() => queueResume(getCtx(), { restartStalled: true, resumeAborted: true })));
 
   server.registerTool("merge_queue_wait", {
     description: "Wait for the latest durable merge queue result for a PR.",
@@ -370,7 +375,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   }, (a) => guarded(() => queueDequeue(getCtx(), { pr: a.pr, cwd: a.cwd ?? cwd })));
 
   server.registerTool("merge_queue_next", {
-    description: "Claim the oldest batchable FIFO window as integrating, reconciling labels first when a new queue session calls it. A window of one returns `{ entry }`; a wider window returns `batch_id`, `members` (`pr`, `worktree`, `branch`), and `stack_worktree` with `entry: null`.",
+    description: "Claim the oldest batchable FIFO window as integrating, reconciling labels first when a new queue session calls it. A window of one returns `{ entry }`; a wider window returns `batch_id`, `members` (`pr`, `worktree`, `branch`), and `stack_worktree` with `entry: null`. When disabled, returns `{ disabled: true, next_step }`; stop the drain.",
     inputSchema: z.object({ session: z.string() }),
   }, (a) => guarded(() => queueNext(getCtx(), { session: a.session })));
 

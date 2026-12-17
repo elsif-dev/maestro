@@ -151,7 +151,10 @@ const settledStates = ["merged", "bounced", "failed", "dequeued"];
 /** True while an open, unaborted batch still has a survivor with work left to do. */
 export function hasLiveBisectSurvivor(ctx: Ctx): boolean {
   return ctx.store.mergeQueue.batches.listOpen().some(batch => batch.aborted_at === undefined
-    && survivorIds(batch).some(id => !settledStates.includes(ctx.store.mergeQueue.get(id)?.state ?? "")));
+    && survivorIds(batch).some(id => {
+      const state = ctx.store.mergeQueue.get(id)?.state ?? "";
+      return !settledStates.includes(state) && state !== "awaiting_human_merge";
+    }));
 }
 
 /**
@@ -205,6 +208,7 @@ function currentBaseSubsetMemo(ctx: Ctx, batch: MergeQueueBatch, ids: readonly n
 
 function bisectReady(ctx: Ctx, batch: MergeQueueBatch): boolean {
   if (!completeExpectedTrees(batch)) return false;
+  if (survivorIds(batch).some(id => ctx.store.mergeQueue.get(id)?.state === "awaiting_human_merge")) return false;
   // A backstop or a finished bisect can leave every survivor terminal in a still-open batch
   // (bounces do not close it). Nothing is left to bisect, so let the normal drain proceed.
   const ids = survivorIds(batch);

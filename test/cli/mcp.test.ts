@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type FeatureAudit, RUN_ORDER, RUNS, auditWorld, expectedBeta, expectedComplete, seedBeta, seedComplete, seedCorrupt, seedRuns } from "../helpers/audit-fixture.ts";
-import { commitInit, fixture, makeProject } from "../helpers/project.ts";
+import { commitInit, CONFIG, fixture, makeProject } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { featureStage } from "../../src/feature/surface.ts";
+import { writePr } from "../../src/pr/state.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const MCP_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
@@ -103,7 +104,7 @@ test("maestro mcp serves the tools over stdio and routes _run through the CLI", 
     c.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const list = await req("tools/list", {});
     assert.deepEqual(list.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_gate", "feature_gate_ask", "feature_gate_verdict", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "feature_ux_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_relink", "issue_search", "issue_setup", "issue_unlink", "issue_update", "lease_acquire", "lease_cancel", "lease_poll", "lease_release", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "session_kickoff", "session_restart", "session_wrapup", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait", "workspace_clone", "workspace_commit", "workspace_detect", "workspace_validate_docs_home",
+      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_gate", "feature_gate_ask", "feature_gate_verdict", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "feature_ux_start", "features_list", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_relink", "issue_search", "issue_setup", "issue_unlink", "issue_update", "lease_acquire", "lease_cancel", "lease_poll", "lease_release", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "session_kickoff", "session_restart", "session_wrapup", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait", "workspace_clone", "workspace_commit", "workspace_detect", "workspace_validate_docs_home",
 
     ]);
     const d = await req("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "find it" } });
@@ -368,4 +369,32 @@ test("F6 audit store failure: MCP feature_stage surfaces the audit store error",
     assert.equal(failed, true, blob);
     assert.equal(blob.includes("feature_key"), false, "a store failure must not return a partial audit");
   } finally { await client.close(); world.close(); }
+});
+
+test("S7/S8: the controller pr_merge tool exposes user_requested and passes it to the auto_merge gate", async () => {
+  const p = makeProject(CONFIG + "features: {auto_merge: false}\nissue_tracker: {kind: github, repo: o/r}\n");
+  const head = commitInit(p.root);
+  const tree = execFileSync("git", ["-C", p.root, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+  const fake = fakeGh(join(p.root, "ghbin"), { pulls: [{ number: 1, head: "main", base: "main", title: "test", body: "", state: "open", merged: false, sha: head }] });
+  const env = p.ctx().env;
+  env.PATH = `${dirname(fake.bin)}:${env.PATH}`;
+  writePr(p.store, p.root, { number: 1, url: "https://github.com/o/r/pull/1", branch: "main", base: head, rounds: 0, reruns: {} });
+  p.store.insertRun({ id: "review", role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: p.root, cwd: p.root, timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: 1, report: { result: "verdict: approve" } });
+  p.store.insertAttempt({ run_id: "review", n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", tree, ended_at: 1 });
+  const client = mcpClient(p, env);
+  try {
+    await client.init();
+    const list = await client.req("tools/list", {});
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "pr_merge");
+    assert.ok(tool, "pr_merge tool must be registered");
+    assert.ok(tool.inputSchema.properties.user_requested, "pr_merge must expose user_requested");
+
+    const refused = await client.call("pr_merge", { cwd: p.root });
+    assert.equal(refused.result.structuredContent.merged, false, JSON.stringify(refused));
+    assert.equal(refused.result.structuredContent.gates.find((g: { name: string }) => g.name === "auto_merge")?.ok, false);
+
+    const allowed = await client.call("pr_merge", { cwd: p.root, user_requested: true });
+    assert.equal(allowed.result.structuredContent.gates.find((g: { name: string }) => g.name === "auto_merge")?.ok, true, JSON.stringify(allowed));
+    assert.equal(allowed.result.structuredContent.merged, true, JSON.stringify(allowed));
+  } finally { await client.close(); p.store.close(); }
 });

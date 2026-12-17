@@ -32,6 +32,28 @@ test("F4 S7 other roles may still configure prepare", () => {
   assert.deepEqual(loadConfig(root).roles.explorer?.prepare, ["npm test"]);
 });
 
+test("S1: features block is optional and accepts explicit booleans for merge_queue and auto_merge", () => {
+  assert.equal(ConfigSchema.parse(parse(BASE)).features, undefined);
+  const parsed = ConfigSchema.parse(parse(`${BASE}\nfeatures: {merge_queue: false, auto_merge: true}\n`));
+  assert.deepEqual(parsed.features, { merge_queue: false, auto_merge: true });
+  const partial = ConfigSchema.parse(parse(`${BASE}\nfeatures: {merge_queue: false}\n`));
+  assert.deepEqual(partial.features, { merge_queue: false });
+});
+
+test("S2: features rejects a non-boolean value and an unknown key", () => {
+  const nonBoolean = ConfigSchema.safeParse(parse(`${BASE}\nfeatures: {merge_queue: "nope"}\n`));
+  assert.equal(nonBoolean.success, false);
+  assert.ok(nonBoolean.success === false && nonBoolean.error.issues.some((i) => i.path.join(".") === "features.merge_queue"));
+
+  const nonBooleanAutoMerge = ConfigSchema.safeParse(parse(`${BASE}\nfeatures: {auto_merge: "nope"}\n`));
+  assert.equal(nonBooleanAutoMerge.success, false);
+  assert.ok(nonBooleanAutoMerge.success === false && nonBooleanAutoMerge.error.issues.some((i) => i.path.join(".") === "features.auto_merge"));
+
+  const unknownKey = ConfigSchema.safeParse(parse(`${BASE}\nfeatures: {bogus: true}\n`));
+  assert.equal(unknownKey.success, false);
+  assert.ok(unknownKey.success === false && unknownKey.error.issues.some((i) => i.path.join(".") === "features" || i.path.join(".") === "features.bogus"));
+});
+
 test("F4 S7 merge-queue prepare rejected", () => {
   const committed = BASE.replace("roles:\n", "roles:\n  merge-queue:\n    description: Queue\n    access: write\n    default_tier: sonnet\n    prompt: Drain\n    prepare: [npm test]\n");
   for (const [file, root] of [
