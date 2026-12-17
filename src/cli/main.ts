@@ -402,6 +402,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         io.stdout.write(`committed ${result.workspaceYmlPath} (${result.commitSha})\n`);
         io.stdout.write(`linked: ${result.linked.join(", ") || "(none)"}\n`);
         io.stdout.write(`excluded: ${result.excluded.map(e => `${e.path} (${e.reason})`).join(", ") || "(none)"}\n`);
+        if (result.warnings.length > 0) io.stdout.write(`warnings: ${result.warnings.join("; ")}\n`);
       }
       return OK;
     }

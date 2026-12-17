@@ -36,4 +36,5 @@ export type CommitResult = {
   gitignoreChanges: { repo: string; line: string; added: boolean }[]; // added: false means the line was already present; repo is the workspace repo or a service path
   excluded: { path: string; reason: "declined" | "removed" }[];
   unlinked: string[]; // stale link files removed this run
+  warnings: string[]; // human-readable notices, e.g. a removed link file that was tracked in the service repo
 };

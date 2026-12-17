@@ -45,12 +45,49 @@ function docsHomeField(workspaceAbs: string, docsAbs: string): string {
   return rel === "" ? "./" : `${rel}/`;
 }
 
-/** Removes a service's stale link file (if any) and reports whether it existed. */
-function removeStaleLink(workspaceRoot: string, servicePath: string): boolean {
+/** Checks whether `.maestro/workspace.link` is tracked in `abs`'s own git index (e.g. a user
+ * force-added it). `git -C <abs>` walks up to an enclosing repo when `abs` is not itself a repo
+ * root (an unconfigured service with no `.git`), so this first confirms `abs` *is* a repo root
+ * before trusting an `ls-files` answer against it; otherwise it would query the wrong index. */
+function checkLinkTracked(abs: string, env: Record<string, string>): { tracked: boolean } | { error: string } {
+  let realAbs: string;
+  try {
+    realAbs = realpathSync(abs);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    const toplevel = git(abs, env, "rev-parse", "--show-toplevel");
+    if (realpathSync(resolve(toplevel)) !== realAbs) return { tracked: false };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    git(abs, env, "ls-files", "--error-unmatch", "--", ".maestro/workspace.link");
+    return { tracked: true };
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 1) return { tracked: false };
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Removes a service's stale link file (if any) and reports whether it existed, plus a warning
+ * when it was tracked in the service repo's git index: the link file is normally gitignored and
+ * untracked, so removing it is never undone by a later checkout there; a tracked copy could be.
+ * A failure to even check tracking still removes the link, but is surfaced as its own warning
+ * rather than silently treated as untracked. */
+function removeStaleLink(workspaceRoot: string, servicePath: string, env: Record<string, string>): { existed: boolean; warning?: string } {
   const abs = join(workspaceRoot, servicePath);
   const existed = readWorkspaceLink(abs) !== undefined;
-  if (existed) removeWorkspaceLink(abs);
-  return existed;
+  if (!existed) return { existed: false };
+  const check = checkLinkTracked(abs, env);
+  removeWorkspaceLink(abs);
+  if ("error" in check) {
+    return { existed: true, warning: `${servicePath}: could not check whether .maestro/workspace.link is tracked: ${check.error}` };
+  }
+  if (!check.tracked) return { existed: true };
+  return { existed: true, warning: `${servicePath}: .maestro/workspace.link is tracked in git; run git rm --cached .maestro/workspace.link there` };
 }
 
 export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<string, string>): CommitResult {
@@ -105,6 +142,7 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
   const linked: string[] = [];
   const unlinked: string[] = [];
   const excluded: CommitResult["excluded"] = [];
+  const warnings: string[] = [];
   const planPaths = new Set(plan.services.map((s) => s.path));
 
   for (const entry of plan.services) {
@@ -117,7 +155,9 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
       linked.push(entry.path);
       continue;
     }
-    if (removeStaleLink(workspaceAbs, entry.path)) unlinked.push(entry.path);
+    const removal = removeStaleLink(workspaceAbs, entry.path, env);
+    if (removal.existed) unlinked.push(entry.path);
+    if (removal.warning) warnings.push(removal.warning);
     excluded.push({ path: entry.path, reason: "declined" });
   }
 
@@ -127,12 +167,14 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
       if (!child.isDirectory()) continue;
       const path = join("services", child.name);
       if (planPaths.has(path)) continue;
-      if (removeStaleLink(workspaceAbs, path)) {
+      const removal = removeStaleLink(workspaceAbs, path, env);
+      if (removal.existed) {
         unlinked.push(path);
         excluded.push({ path, reason: "removed" });
       }
+      if (removal.warning) warnings.push(removal.warning);
     }
   }
 
-  return { workspaceYmlPath, commitSha, linked, gitignoreChanges, excluded, unlinked };
+  return { workspaceYmlPath, commitSha, linked, gitignoreChanges, excluded, unlinked, warnings };
 }

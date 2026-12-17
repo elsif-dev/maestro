@@ -231,3 +231,103 @@ test("commit() writes an absolute link path even when called with a relative wor
   const linkContent = readFileSync(linkPath, "utf8").trim();
   assert.equal(linkContent, fixture.workspace);
 });
+
+// Regression (merge-queue bounce #2 on #516): a removed stale link is gitignored and untracked
+// in the service repo, so git has no record of the removal to undo. Deleting it is persistent
+// across branch switches in that repo, unlike a tracked file a checkout could restore.
+test("commit() removes a stale link file that stays absent across branch checkouts in the service repo", () => {
+  const fixture = makeWorkspaceFixture();
+  const apiLink = join(fixture.services.api, ".maestro", "workspace.link");
+
+  const included: WorkspacePlan = {
+    services: [{ path: "services/api", include: true }],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  commit(fixture.workspace, included, env(fixture.root));
+  assert.equal(existsSync(apiLink), true);
+
+  const ignoredStatus = fixture.git(fixture.services.api, "status", "--porcelain", "--ignored", "--", ".maestro/workspace.link");
+  assert.equal(ignoredStatus, "!! .maestro/workspace.link");
+  assert.equal(fixture.git(fixture.services.api, "ls-files", "--", ".maestro/workspace.link"), "");
+
+  const excluded: WorkspacePlan = {
+    services: [{ path: "services/api", include: false }],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  const result = commit(fixture.workspace, excluded, env(fixture.root));
+  assert.equal(existsSync(apiLink), false);
+  assert.deepEqual(result.excluded.find((item) => item.path === "services/api"), { path: "services/api", reason: "declined" });
+  assert.deepEqual(result.warnings, []);
+
+  fixture.git(fixture.services.api, "checkout", "-q", "-b", "other-branch");
+  writeFileSync(join(fixture.services.api, "tracked.txt"), "x\n");
+  fixture.git(fixture.services.api, "add", "tracked.txt");
+  fixture.git(fixture.services.api, "commit", "-q", "-m", "add tracked file");
+  assert.equal(existsSync(apiLink), false);
+  assert.equal(fixture.git(fixture.services.api, "ls-files", "--", ".maestro/workspace.link"), "");
+
+  fixture.git(fixture.services.api, "checkout", "-q", "main");
+  assert.equal(existsSync(apiLink), false, "the removed link file must not reappear on checking back out");
+  assert.equal(fixture.git(fixture.services.api, "ls-files", "--", ".maestro/workspace.link"), "");
+
+  fixture.git(fixture.services.api, "checkout", "-q", "other-branch");
+  assert.equal(existsSync(apiLink), false);
+  fixture.git(fixture.services.api, "checkout", "-q", "main");
+  assert.equal(existsSync(apiLink), false);
+});
+
+// Edge case: if a user force-added the link file in the service repo (git add -f), removing it
+// from disk leaves a tracked deletion a checkout could restore. commit() still removes it, but
+// warns so the user can `git rm --cached` it there; it never commits in the service repo.
+test("commit() warns when a stale link file was tracked in the service repo, without committing there", () => {
+  const fixture = makeWorkspaceFixture();
+  const apiLink = join(fixture.services.api, ".maestro", "workspace.link");
+
+  const included: WorkspacePlan = {
+    services: [{ path: "services/api", include: true }],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  commit(fixture.workspace, included, env(fixture.root));
+  assert.equal(existsSync(apiLink), true);
+
+  fixture.git(fixture.services.api, "add", "-f", "--", ".maestro/workspace.link");
+  fixture.git(fixture.services.api, "commit", "-q", "-m", "force-add link file");
+  assert.equal(fixture.git(fixture.services.api, "ls-files", "--", ".maestro/workspace.link"), ".maestro/workspace.link");
+  const headBefore = fixture.git(fixture.services.api, "rev-parse", "HEAD");
+
+  const excluded: WorkspacePlan = {
+    services: [{ path: "services/api", include: false }],
+    docsHome: join(fixture.workspace, "docs"),
+  };
+  const result = commit(fixture.workspace, excluded, env(fixture.root));
+
+  assert.equal(existsSync(apiLink), false, "the stale link must still be removed from disk");
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /services\/api/);
+  assert.match(result.warnings[0], /tracked in git/);
+  assert.match(result.warnings[0], /git rm --cached/);
+  assert.equal(fixture.git(fixture.services.api, "rev-parse", "HEAD"), headBefore, "commit() must never commit in the service repo");
+});
+
+// Regression (reviewer 20261217T215913-reviewer-ec02f1): a service dir that is not its own git
+// repo root walks up to an enclosing repo under `git -C <svc>`. Querying that enclosing index
+// for the link path must not be mistaken for the service's own index being tracked, even when
+// the enclosing (workspace) repo happens to have a file at that nested path force-tracked.
+test("commit() does not falsely warn tracked for a stale link when the service dir is not its own git repo root", () => {
+  const fixture = makeWorkspaceFixture();
+  const plainDir = join(fixture.servicesDir, "plain");
+  mkdirSync(join(plainDir, ".maestro"), { recursive: true });
+  writeFileSync(join(plainDir, ".maestro", "workspace.link"), `${fixture.workspace}\n`);
+
+  // Force-track a file at the same nested path in the *workspace* repo's own index, so an
+  // unguarded `ls-files` run with cwd=plainDir (which walks up to the workspace's .git) would
+  // find a match there and could be mistaken for the service's own index being tracked.
+  fixture.git(fixture.workspace, "add", "-f", "--", "services/plain/.maestro/workspace.link");
+  fixture.git(fixture.workspace, "commit", "-q", "-m", "oops tracked nested path");
+
+  const plan: WorkspacePlan = { services: [], docsHome: join(fixture.workspace, "docs") };
+  const result = commit(fixture.workspace, plan, env(fixture.root));
+
+  assert.equal(existsSync(join(plainDir, ".maestro", "workspace.link")), false, "the stale link is still removed");
+  assert.deepEqual(result.warnings, [], "no false tracked warning for a non-repo-root service dir");
+});

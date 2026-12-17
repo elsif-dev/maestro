@@ -198,3 +198,22 @@ test("workspace commit --plan FILE: a valid plan commits workspace.yml and print
   assert.match(result.stdout, /linked:.*services\/web/s);
   assert.match(result.stdout, /excluded:.*services\/shared \(declined\)/s);
 });
+
+test("workspace commit --plan FILE: prints a warnings line when a removed link file was tracked in the service repo", async () => {
+  const fixture = makeWorkspaceFixture();
+  const env = workspaceEnv(fixture);
+  const includePlanFile = join(fixture.root, "plan-include.json");
+  writeFileSync(includePlanFile, JSON.stringify({ services: [{ path: "services/api", include: true }], docsHome: "docs" }));
+  const included = await runCli(fixture.workspace, env, ["workspace", "commit", "--plan", includePlanFile]);
+  assert.equal(included.code, 0, included.stderr);
+
+  fixture.git(fixture.services.api, "add", "-f", "--", ".maestro/workspace.link");
+  fixture.git(fixture.services.api, "commit", "-q", "-m", "force-add link file");
+
+  const excludePlanFile = join(fixture.root, "plan-exclude.json");
+  writeFileSync(excludePlanFile, JSON.stringify({ services: [{ path: "services/api", include: false }], docsHome: "docs" }));
+  const excluded = await runCli(fixture.workspace, env, ["workspace", "commit", "--plan", excludePlanFile]);
+  assert.equal(excluded.code, 0, excluded.stderr);
+
+  assert.match(excluded.stdout, /warnings:.*services\/api.*tracked in git.*git rm --cached/s);
+});
