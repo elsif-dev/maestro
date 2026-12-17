@@ -151,8 +151,11 @@ export function rotate(
       // rate, so each runtime's load settles at its share of the combined rate. A
       // zero rate (rate-limited or exhausted) sorts last. Ties prefer the higher rate,
       // then keep the load order (model load, ladder, model index).
-      const share = (m: (typeof measured)[number]) =>
-        m.rate.ratePerHour > 0 ? prepaid[m.idx]!.runtimeLoad / m.rate.ratePerHour : Number.POSITIVE_INFINITY;
+      const share = (m: (typeof measured)[number]) => {
+        if (!(m.rate.ratePerHour > 0)) return Number.POSITIVE_INFINITY;
+        const s = prepaid[m.idx]!.runtimeLoad / m.rate.ratePerHour;
+        return Number.isNaN(s) ? Number.POSITIVE_INFINITY : s;
+      };
       const sorted = [...measured].sort((a, b) => {
         const sa = share(a);
         const sb = share(b);

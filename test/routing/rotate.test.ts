@@ -396,3 +396,16 @@ test("#514: a rate-limited runtime sorts last even with no load", () => {
   const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), usage, new Set(["codex", "claude"]), tiers, "rotation", { now, overrides: new Map(), snapshots });
   assert.deepEqual(result.order.map((x) => x.tier.name), ["claude", "codex"]);
 });
+
+test("#514: a non-finite override rate never yields a NaN ordering, and a zero rate still sorts last", () => {
+  const now = 1_792_620_000_000;
+  const a = tier("a", "codex", ["a"]);
+  const b = tier("b", "claude", ["b"]);
+  const tiers = [a, b];
+  const win = (r: string, usedPct: number) => [r, { runtime: r, source: "cli" as const, at: now, windows: [{ name: "7d", usedPct, resetsAt: now + 100 * H }] }] as const;
+  const usage = [usageRow("codex", "a", "a", 1, 1, Number.POSITIVE_INFINITY), usageRow("claude", "b", "b", 1, 1, 1000)];
+  const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), usage, new Set(["codex", "claude"]), tiers, "rotation", {
+    now, overrides: new Map([["codex", Number.POSITIVE_INFINITY]]), snapshots: new Map([win("codex", 0.5), win("claude", 1)]),
+  });
+  assert.deepEqual(result.order.map((x) => x.tier.name), ["a", "b"]);
+});
