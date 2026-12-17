@@ -3,6 +3,8 @@
   "version": "0.2.0",
   "repository": { "type": "git", "url": "git+https://github.com/elsif-dev/maestro.git" },
   "description": "Dispatcher for coding-agent workers on Claude Code, Codex and OpenCode",
+  "license": "MIT",
+  "author": "Jarod Reid",
   "type": "module",
   "engines": {
     "node": ">=24.16"
