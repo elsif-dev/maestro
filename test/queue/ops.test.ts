@@ -1898,6 +1898,21 @@ test("T505 S9 case 4: promoteIfMerged transitions to merged, closes the batch, a
   assert.equal(f.p.store.mergeQueue.get(blocked.id)?.state, "queued", "the blocked entry itself is not claimed by promoteIfMerged directly");
 });
 
+test("T505 S9: promoting a merged human-merge entry leaves a batch open while a sibling is non-terminal", async t => {
+  const f = fixture(t);
+  const awaiting = f.p.store.mergeQueue.insert({ pr: 19, branch: "b19", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as QueueState, updated_at: 1 });
+  const sibling = f.p.store.mergeQueue.insert({ pr: 20, branch: "b20", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "integrating" as QueueState, updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [awaiting.id, sibling.id], at: 3 });
+  seedPr(f, 19, "b19");
+  f.fake.set({ pulls: (f.fake.state().pulls ?? []).map(p => p.number === 19 ? { ...p, state: "closed", merged: true, mergeSha: "merge-sha-19" } : p) });
+  const promoteIfMerged = (queueOps as unknown as { promoteIfMerged?: (ctx: typeof f.ctx, entry: QueueEntry) => Promise<QueueEntry> }).promoteIfMerged!;
+
+  const promoted = await promoteIfMerged(f.ctx, f.p.store.mergeQueue.get(awaiting.id)!);
+  assert.equal(promoted.state, "merged");
+  assert.ok(f.p.store.mergeQueue.batches.readOpen({ id: batch.id }));
+  assert.equal(f.p.store.mergeQueue.get(sibling.id)?.state, "integrating");
+});
+
 test("T505 S9: queueNext returns no entry while a row is awaiting_human_merge, even with another row queued behind it", async t => {
   const f = fixture(t);
   seedPr(f, 11, "b11"); seedPr(f, 12, "b12");

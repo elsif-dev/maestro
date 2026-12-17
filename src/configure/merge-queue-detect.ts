@@ -27,7 +27,9 @@ const MERGE_QUEUE_QUERY = "query($owner:String!,$name:String!,$branch:String!){r
 /**
  * Advisory GitHub merge-queue probe, never throwing: classic branch protection exposes no
  * merge-queue field over REST, so detection needs two separate calls — the branch-rules
- * endpoint (covers rulesets; a hit here skips the second call) and a GraphQL `mergeQueue`
+ * `GET repos/{repo}/rules/branches/{branch}` is GitHub's get-rules-for-a-branch endpoint;
+ * it returns active repository and organization rulesets, including `type: "merge_queue"`.
+ * A hit skips the GraphQL `mergeQueue`
  * lookup (covers classic protection). `"absent"` is returned only when both calls succeeded
  * and neither found one; any call that fails or returns an unexpected shape is `"error"`
  * (inconclusive), never treated as "not detected".
@@ -40,6 +42,7 @@ export function detectMergeQueue(o: { repo: string; env: Record<string, string |
   const defaultBranch = repoInfo.ok && typeof repoInfo.json?.default_branch === "string" ? repoInfo.json.default_branch : undefined;
   if (!defaultBranch) return { result: "error", note: "could not resolve the repository's default branch" };
 
+  // This endpoint includes applicable organization rulesets; no separate rulesets lookup is needed.
   const rules = api([`repos/${o.repo}/rules/branches/${encodeURIComponent(defaultBranch)}`]);
   if (!rules.ok || !Array.isArray(rules.json)) return { result: "error", note: "branch-rules lookup failed" };
   if (rules.json.some((r) => r && typeof r === "object" && r.type === "merge_queue")) {
