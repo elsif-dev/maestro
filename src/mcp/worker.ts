@@ -553,7 +553,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   }));
 
   server.registerTool("merge_queue_next", {
-    description: `${FRAMING_PREAMBLE} Claim the oldest batchable FIFO window allowed by this run's frozen worktree allowlist. A window of one returns \`{ entry }\`; a wider window returns \`batch_id\`, \`members\` (\`pr\`, \`worktree\`, \`branch\`), and \`stack_worktree\` with \`entry: null\`. An incomplete open batch is finished instead of claiming a new one.`,
+    description: `${FRAMING_PREAMBLE} Claim the oldest batchable FIFO window allowed by this run's frozen worktree allowlist. A window of one returns \`{ entry }\`; a wider window returns \`batch_id\`, \`members\` (\`pr\`, \`worktree\`, \`branch\`), and \`stack_worktree\` with \`entry: null\`. An incomplete open batch is finished instead of claiming a new one. When disabled, returns \`{ disabled: true, next_step }\`; stop the drain.`,
     inputSchema: z.object({ session: z.string() }),
   }, (a) => queueGuarded(async () => {
     const { runId } = whoFor(d, "queue");

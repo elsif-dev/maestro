@@ -27,6 +27,7 @@ const recoveryEpoch = randomUUID();
 
 export type QueueNextDeps = { labels?: (pr: number) => Promise<readonly string[]>; stack?: StackBoundary<QueueEntry>; processAlive?: DriverDeps["processAlive"] };
 type BatchClaimResult = { entry: QueueEntry | null; warnings: string[]; batch_id?: string; members?: { pr: number; worktree: string; branch: string }[]; stack_worktree?: string };
+type QueueNextResult = BatchClaimResult | { disabled: true; next_step: string };
 
 function requireRun(ctx: Ctx, session: string | undefined): QueueLock {
   const lock = ctx.store.mergeQueue.lock();
@@ -62,7 +63,7 @@ async function withQueueErrorsAsync<T>(fn: () => Promise<T>): Promise<T> {
 
 export const QUEUE_DISABLED_NEXT_STEP = "the merge queue is disabled (features.merge_queue: false); use pr_merge (maestro pr merge) directly";
 
-/** Short-circuits every queue op (enqueue/status/dequeue/wait/resume) while the merge queue is turned off. */
+/** Short-circuits every queue op (enqueue/status/dequeue/next/wait/resume) while the merge queue is turned off. */
 export function queueDisabledResult(ctx: Ctx): { disabled: true; next_step: string } | undefined {
   return ctx.cfg.featureFlags?.merge_queue === false ? { disabled: true, next_step: QUEUE_DISABLED_NEXT_STEP } : undefined;
 }
@@ -369,7 +370,9 @@ export async function queueDequeue(
 export async function queueNext(
   ctx: Ctx, o: { session: string; bin?: string },
   deps: QueueNextDeps = {},
-): Promise<BatchClaimResult> {
+): Promise<QueueNextResult> {
+  const disabled = queueDisabledResult(ctx);
+  if (disabled) return disabled;
   const lock = requireRun(ctx, o.session);
   if (!Number.isFinite(lock.generation)) throw new UsageError("stale_queue_run: queue generation is invalid");
   const heartbeat = () => {

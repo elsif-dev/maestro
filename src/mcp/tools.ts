@@ -332,7 +332,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   }, (a) => guarded(() => queueDequeue(getCtx(), { pr: a.pr, cwd: a.cwd ?? cwd })));
 
   server.registerTool("merge_queue_next", {
-    description: "Claim the oldest batchable FIFO window as integrating, reconciling labels first when a new queue session calls it. A window of one returns `{ entry }`; a wider window returns `batch_id`, `members` (`pr`, `worktree`, `branch`), and `stack_worktree` with `entry: null`.",
+    description: "Claim the oldest batchable FIFO window as integrating, reconciling labels first when a new queue session calls it. A window of one returns `{ entry }`; a wider window returns `batch_id`, `members` (`pr`, `worktree`, `branch`), and `stack_worktree` with `entry: null`. When disabled, returns `{ disabled: true, next_step }`; stop the drain.",
     inputSchema: z.object({ session: z.string() }),
   }, (a) => guarded(() => queueNext(getCtx(), { session: a.session })));
 

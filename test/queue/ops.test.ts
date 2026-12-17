@@ -12,7 +12,7 @@ import { QueueError, resetActive } from "../../src/queue/queue.ts";
 import { prClient } from "../../src/pr/github-pr.ts";
 import { resolveRepo } from "../../src/pr/repo.ts";
 import { batchAttemptFingerprint } from "../../src/queue/retest-dispatch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueStop, queueUpdate } from "../../src/queue/ops.ts";
+import { QUEUE_DISABLED_NEXT_STEP, queueDequeue, queueEnqueue, queueNext, queueStatus, queueStop, queueUpdate } from "../../src/queue/ops.ts";
 import * as queueOps from "../../src/queue/ops.ts";
 import type { StackBoundary } from "../../src/queue/boundaries.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
@@ -1832,6 +1832,24 @@ test("T505 S3: queueDequeue returns disabled+next_step and leaves the entry unto
   assert.equal(result.disabled, true);
   assert.equal(typeof result.next_step, "string");
   assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "queued", "a disabled dequeue must not change entry state");
+});
+
+test("T505 S3: queueNext stops a running drain without changing rows, batches, or lock when disabled", async t => {
+  const f = fixture(t);
+  seedPr(f, 21, "b21"); seedPr(f, 22, "b22");
+  f.p.store.mergeQueue.insert({ pr: 21, branch: "b21", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  f.p.store.mergeQueue.insert({ pr: 22, branch: "b22", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
+  seedRunningLock(f);
+  const rows = f.p.store.mergeQueue.list({ all: true });
+  const batches = f.p.store.mergeQueue.batches.listOpen();
+  const lock = f.p.store.mergeQueue.lock();
+  const ctx = withFeatureFlags(f, { merge_queue: false });
+
+  const result = await queueNext(ctx, { session: "queue-session", bin: f.fake.bin }, { labels: async () => [], stack: fakeStack("base").stack });
+  assert.deepEqual(result, { disabled: true, next_step: QUEUE_DISABLED_NEXT_STEP });
+  assert.deepEqual(f.p.store.mergeQueue.list({ all: true }), rows);
+  assert.deepEqual(f.p.store.mergeQueue.batches.listOpen(), batches);
+  assert.deepEqual(f.p.store.mergeQueue.lock(), lock);
 });
 
 test("T505 S3: queueWait returns disabled+next_step without sleeping or claiming the lock when features.merge_queue is false", async t => {
