@@ -22,7 +22,16 @@ test("S3: worked grok/codex/claude rates choose the minimum binding window", () 
 
 test("S3: reset floor and override multiply the rate", () => {
   const snapshot = snap("codex", [{ name: "5h", usedPct: 0.5, resetsAt: hours(0.01) }]);
-  assert.equal(sustainableRate("codex", snapshot, 2, [], NOW)?.ratePerHour, 4);
+  assert.equal(sustainableRate("codex", snapshot, 2, [], NOW)?.ratePerHour, (0.5 / 5) * 2);
+});
+
+test("#514: a window near its reset counts as at least a day away (or its full length if shorter)", () => {
+  const nearReset = snap("claude", [{ name: "7d", usedPct: 0.55, resetsAt: hours(2) }]);
+  assert.equal(sustainableRate("claude", nearReset, 1, [], NOW)?.ratePerHour, 0.45 / 24);
+  const short = snap("claude", [{ name: "5h", usedPct: 0.5, resetsAt: hours(1) }]);
+  assert.equal(sustainableRate("claude", short, 1, [], NOW)?.ratePerHour, 0.5 / 5);
+  const bogus = snap("claude", [{ name: "bogus", usedPct: 0.5, resetsAt: hours(0.01) }]);
+  assert.equal(sustainableRate("claude", bogus, 1, [], NOW)?.ratePerHour, 0.5 / 0.25);
 });
 
 test("S2/S3: stale fixed windows are ignored while rolling windows remain", () => {

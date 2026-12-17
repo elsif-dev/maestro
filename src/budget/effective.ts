@@ -20,6 +20,18 @@ export function ageLabel(ms: number): string {
   return `${Math.floor(hr / 24)}d`;
 }
 
+/** Hours a window counts as at least being from its reset: a day, or the window's
+ * full length if shorter. Without it R grows without bound as a reset nears and the
+ * runtime closest to reset takes every pick (#514). An invalid name falls back to 15 minutes. */
+export const RESET_FLOOR_MAX_HOURS = 24;
+function resetFloorHours(name: string): number {
+  try {
+    return Math.min(RESET_FLOOR_MAX_HOURS, windowHours(name));
+  } catch {
+    return 0.25;
+  }
+}
+
 export function sustainableRate(
   runtime: string, snapshot: BudgetSnapshot | undefined, overrideWeight: number,
   usage: ModelUsage[], now: number,
@@ -39,7 +51,7 @@ export function sustainableRate(
         continue;
       }
     } else {
-      ttr = Math.max((w.resetsAt - now) / 3_600_000, 0.25);
+      ttr = Math.max((w.resetsAt - now) / 3_600_000, resetFloorHours(w.name));
     }
     const remaining = 1 - w.usedPct;
     const rate = remaining / ttr;
