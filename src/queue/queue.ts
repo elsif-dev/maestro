@@ -17,7 +17,8 @@ const LEGAL_TRANSITIONS: Record<QueueState, readonly QueueState[]> = {
   integrating: ["testing", "reviewing", "merging", "bounced", "failed"],
   testing: ["reviewing", "bounced", "failed"],
   reviewing: ["merging", "bounced", "failed"],
-  merging: ["merged", "bounced", "failed"],
+  merging: ["merged", "bounced", "failed", "awaiting_human_merge"],
+  awaiting_human_merge: ["merged"],
   merged: [],
   bounced: [],
   failed: [],
@@ -68,7 +69,7 @@ export function enqueueEntry(
 export function claimNext(store: Store, now: number, allowlist?: readonly string[]): QueueEntry | null {
   return store.tx(() => {
     const entries = store.mergeQueue.list({});
-    if (entries.some((e) => isActive(e.state))) return null;
+    if (entries.some((e) => isActive(e.state) || e.state === "awaiting_human_merge")) return null;
     const next = entries.find((e) => e.state === "queued");
     if (next === undefined) return null;
     if (allowlist && !allowlist.includes(next.worktree)) return null;
@@ -87,7 +88,7 @@ export function claimBatch(
   try {
     return store.tx(() => {
       const entries = store.mergeQueue.list({});
-      if (entries.some((entry) => isActive(entry.state))) return null;
+      if (entries.some((entry) => isActive(entry.state) || entry.state === "awaiting_human_merge")) return null;
       const queued = entries.filter((entry) => entry.state === "queued");
       if (window.some((entry, i) => entry.id !== queued[i]?.id || !allowlist.includes(queued[i]!.worktree))) return null;
       for (const batch of store.mergeQueue.batches.listOpen()) {

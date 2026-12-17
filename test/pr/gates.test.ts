@@ -65,7 +65,7 @@ test("classification uses docs, scenario flags, mixed paths, and configured docl
 test("green feature has ordered passing gates", async t => {
   const f = fixture(t); reviewer(f.d, "**Verdict: approve**", f.tree);
   const result = await f.run();
-  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "signoff"]);
+  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "auto_merge", "signoff"]);
   assert.ok(result.gates.every(g => g.ok), JSON.stringify(result.gates));
   assert.equal(result.head, f.head); assert.equal(result.tree, f.tree);
   assert.ok(result.gates.every(g => !("error" in g)), "ordinary gates carry no error provenance");
@@ -259,6 +259,33 @@ test("#412: a batch member's approval carries to its restacked head when its own
   const refused = gate((await evaluateGates(f.d, { worktree: root, pr: 1, localHead: changed })).gates, "reviewer");
   assert.equal(refused.ok, false);
   assert.match(refused.detail, /reviewer approved tree/);
+});
+
+test("S7: auto_merge gate fails when disabled and not user-requested", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  f.d.cfg.featureFlags = { auto_merge: false };
+  const r = await f.run();
+  assert.deepEqual(gate(r.gates, "auto_merge"), { name: "auto_merge", ok: false, detail: "auto_merge is disabled; hand off to a human to merge (a human may run pr merge --user-requested)" });
+});
+
+test("S8: auto_merge gate passes when userRequested overrides the disabled flag, other gates still run", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  f.d.cfg.featureFlags = { auto_merge: false };
+  f.d.userRequested = true;
+  const r = await f.run();
+  assert.equal(gate(r.gates, "auto_merge").ok, true);
+  assert.ok(r.gates.every(g => g.ok), JSON.stringify(r.gates));
+});
+
+test("S8: a lone unrelated gate failure still refuses even with userRequested true", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  f.d.cfg.featureFlags = { auto_merge: false };
+  f.d.userRequested = true;
+  const pull = f.fake.state().pulls![0]!;
+  f.fake.set({ pulls: [{ ...pull, draft: true }] });
+  const r = await f.run();
+  assert.equal(gate(r.gates, "auto_merge").ok, true);
+  assert.equal(gate(r.gates, "pr-open").ok, false);
 });
 
 test("a qa-plan scenario row cut off from its table fails the signoff gate with its line, not the whole evaluation (#428)", async t => {

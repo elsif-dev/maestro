@@ -57,6 +57,15 @@ test("S7: error cases", () => {
   );
 });
 
+test("S1: local features overrides merge_queue and/or auto_merge independently", () => {
+  const withFeatures = { ...base(), features: { merge_queue: true, auto_merge: true } };
+  assert.deepEqual(mergeConfig(withFeatures, { features: { merge_queue: false } }).merged.features, { merge_queue: false, auto_merge: true });
+  assert.deepEqual(mergeConfig(withFeatures, { features: { auto_merge: false } }).merged.features, { merge_queue: true, auto_merge: false });
+  assert.deepEqual(mergeConfig(withFeatures, { features: { merge_queue: false, auto_merge: false } }).merged.features, { merge_queue: false, auto_merge: false });
+  assert.deepEqual(mergeConfig(withFeatures, {}).merged.features, { merge_queue: true, auto_merge: true });
+  assert.deepEqual(mergeConfig(base(), { features: { merge_queue: false } }).merged.features, { merge_queue: false });
+});
+
 test("roles: fields replace, grants whole, prompt swaps prompt_file", () => {
   const r: any = mergeConfig(base(), { roles: { r: { grants: { hooks: true }, prompt: "inline" }, q: { description: "x" } } }).merged;
   assert.deepEqual(r.roles.r.grants, { hooks: true });

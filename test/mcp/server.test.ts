@@ -105,7 +105,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_gate", "feature_gate_ask", "feature_gate_verdict", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "feature_ux_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_relink", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "session_kickoff", "session_restart", "session_wrapup", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
+      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_gate", "feature_gate_ask", "feature_gate_verdict", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "feature_ux_start", "features_list", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_relink", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "session_kickoff", "session_restart", "session_wrapup", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
 
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
@@ -251,6 +251,58 @@ test("tools list includes the five merge_queue tools", async () => {
   } finally {
     await c.close();
   }
+});
+
+test("S3: queue tools return a disabled result and touch no driver/store state when features.merge_queue is false", async () => {
+  const p = makeProject(CONFIG + "features: {merge_queue: false}\n");
+  commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const beforeLock = p.store.mergeQueue.lock();
+    assert.equal(beforeLock, undefined, "no driver lock should exist before any disabled call");
+
+    const enqueue = await c.call("merge_queue_enqueue", { report_to: "owner" });
+    assert.equal(enqueue.structuredContent?.disabled, true, JSON.stringify(enqueue));
+    assert.equal(typeof enqueue.structuredContent?.next_step, "string");
+    assert.equal(p.store.mergeQueue.lock(), undefined, "merge_queue_enqueue must not claim the driver lock while disabled");
+    assert.deepEqual(p.store.mergeQueue.list({}), [], "merge_queue_enqueue must not insert a queue entry while disabled");
+
+    const status_ = await c.call("merge_queue_status", {});
+    assert.equal((status_.structuredContent as { driver?: { state?: string } } | undefined)?.driver?.state, "disabled", JSON.stringify(status_));
+    assert.equal(typeof (status_.structuredContent as { driver?: { next_step?: string } } | undefined)?.driver?.next_step, "string");
+
+    const resume = await c.call("merge_queue_resume", {});
+    assert.equal(resume.structuredContent?.disabled, true, JSON.stringify(resume));
+    assert.equal(typeof resume.structuredContent?.next_step, "string");
+    assert.equal(p.store.mergeQueue.lock(), undefined, "merge_queue_resume must not start a driver while disabled");
+
+    const wait = await c.call("merge_queue_wait", { pr: 1 });
+    assert.equal(wait.structuredContent?.disabled, true, JSON.stringify(wait));
+    assert.equal(typeof wait.structuredContent?.next_step, "string");
+
+    const dequeue = await c.call("merge_queue_dequeue", { pr: 1 });
+    assert.equal(dequeue.structuredContent?.disabled, true, JSON.stringify(dequeue));
+    assert.equal(typeof dequeue.structuredContent?.next_step, "string");
+    assert.equal(p.store.mergeQueue.lock(), undefined, "merge_queue_dequeue must not touch the driver lock while disabled");
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("S15: features_list tool is registered, takes no required args, and lists merge_queue/auto_merge", async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request("tools/list", {});
+    const tool = listed.result.tools.find((t: { name: string }) => t.name === "features_list");
+    assert.ok(tool, "features_list tool is not registered");
+    assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}), []);
+    const result = await c.call("features_list", {});
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.ok(Array.isArray(result.structuredContent?.features), JSON.stringify(result));
+    const byName = Object.fromEntries((result.structuredContent.features as { name: string; value: boolean; source: string }[]).map((f) => [f.name, f]));
+    assert.deepEqual(byName.merge_queue, { name: "merge_queue", value: true, source: "default" });
+    assert.deepEqual(byName.auto_merge, { name: "auto_merge", value: true, source: "default" });
+  } finally { await c.close(); }
 });
 
 test('open_page tool advertises every target and rejects conflicting targets', async () => {

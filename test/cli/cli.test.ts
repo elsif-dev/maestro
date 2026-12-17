@@ -339,6 +339,20 @@ async function maestroWithPorts(p: Project, args: string[], cwd = p.root, openDe
   return { code, stdout, stderr, json };
 }
 
+test("S15: maestro features lists every registered toggle with value, source and json round-trip", async () => {
+  const p = makeProject();
+  const text = await maestroWithPorts(p, ["features"]);
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, /merge_queue:\s*on\s*\(default\)/);
+  assert.match(text.stdout, /auto_merge:\s*on\s*\(default\)/);
+  const asJson = await maestroWithPorts(p, ["features", "--json"]);
+  assert.equal(asJson.code, 0, asJson.stderr);
+  assert.ok(Array.isArray(asJson.json?.features), JSON.stringify(asJson.json));
+  const byName = Object.fromEntries((asJson.json.features as { name: string; value: boolean; source: string }[]).map(f => [f.name, f]));
+  assert.deepEqual(byName.merge_queue, { name: "merge_queue", value: true, source: "default" });
+  assert.deepEqual(byName.auto_merge, { name: "auto_merge", value: true, source: "default" });
+});
+
 test("CLI context carries an injected port probe", () => {
   const p = makeProject();
   const ctx = buildCtx(p.root, p.ctx().env, "none", freePorts, { mcpDaemon: false });
@@ -432,7 +446,7 @@ test("parseMux accepts herdr and lists it in errors and usage", () => {
 
 test("USAGE lists pr rerun", () => {
   assert.match(USAGE, /pr rerun <check>/);
-  assert.match(USAGE, /pr merge \[--dry-run\] \[--json\]/);
+  assert.match(USAGE, /pr merge \[--dry-run\] \[--user-requested\] \[--json\]/);
 });
 
 test("#309: USAGE lists issue relink", () => {
@@ -651,8 +665,8 @@ test("pr merge prints one line per gate and a final merge status", async t => {
   const lines = dry.stdout.trimEnd().split("\n");
   assert.equal(lines.at(-1), "not merged");
   assert.deepEqual(lines.slice(0, -1).map(line => line.match(/^(ok|FAIL) ([\w-]+): (.+)$/)?.[2]),
-    ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer"]);
-  assert.match(lines.at(-2)!, /^FAIL reviewer:/);
+    ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "auto_merge"]);
+  assert.match(lines.find(line => line.includes(" reviewer:"))!, /^FAIL reviewer:/);
 
   p.store.insertRun({ id: "review", role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: p.root, cwd: p.root, timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: 1, report: { result: "verdict: approve" } });
   p.store.insertAttempt({ run_id: "review", n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", tree, ended_at: 1 });

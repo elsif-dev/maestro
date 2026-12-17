@@ -367,6 +367,90 @@ test("F5 S5: worker pr_merge returns stop with a confirmed mismatch incident", a
   assert.equal(f.p.store.mergeQueue.get(f.members[1]!.id)?.state, "failed");
 });
 
+test("T505: the worker pr_merge tool's schema never grows a user_requested field (only a human's own pr_merge call may set it)", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run", { role: "merge-queue" }));
+  const token = mintScopedToken(p, "queue-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const prMerge = (list.result.tools as { name: string; inputSchema: { properties?: Record<string, unknown> } }[]).find(t => t.name === "pr_merge");
+    assert.ok(prMerge, "pr_merge tool must be registered");
+    assert.equal("user_requested" in (prMerge!.inputSchema.properties ?? {}), false,
+      "the merge-queue worker's own pr_merge tool must never accept user_requested; only src/mcp/tools.ts's controller tool does");
+  } finally { await c.close(); }
+});
+
+test("I5: the worker's own pr_merge calls (batch boundary and solo path) never set userRequested", () => {
+  const worker = readFileSync(new URL("../../src/mcp/worker.ts", import.meta.url), "utf8");
+  assert.match(worker, /prMerge:\s*member\s*=>\s*prMerge\(ctx,\s*\{\s*cwd:\s*member\.worktree\s*\}\)/,
+    "the batch merge boundary's prMerge callback must never set userRequested");
+  const soloBranch = worker.slice(worker.lastIndexOf("const entry = claimedEntry(ctx, run);"));
+  const soloCalls = [...soloBranch.matchAll(/prMerge\(ctx,\s*\{[^}]*\}\)/g)];
+  assert.ok(soloCalls.length > 0, "expected at least one solo prMerge(ctx, {...}) call");
+  for (const call of soloCalls) assert.doesNotMatch(call[0], /userRequested/, `solo pr_merge call must never set userRequested: ${call[0]}`);
+});
+
+test("S9 case 5: a dry run never transitions a merging entry; only the real merge attempt does", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
+  t.after(() => p.store.close());
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  const wt = join(p.root, ".maestro", "worktrees", "owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
+  execFileSync("git", ["-C", wt, "remote", "add", "origin", "https://github.com/o/r.git"]);
+  const wtReal = realpathSync(wt);
+  const head = execFileSync("git", ["-C", wtReal, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const tree = execFileSync("git", ["-C", wtReal, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+  const fake = fakeGh(join(p.root, "ghbin"), { pulls: [{ number: 1, head: "owner", base: "main", title: "test", body: "", state: "open", merged: false, sha: head }] });
+  writePr(p.store, wtReal, { number: 1, url: "https://github.com/o/r/pull/1", branch: "owner", base: "main", rounds: 0, reruns: {} });
+  p.store.insertRun({ id: "review", role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: p.root, cwd: wtReal, timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: 1, report: { result: "verdict: approve" } });
+  p.store.insertAttempt({ run_id: "review", n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", tree, ended_at: 1 });
+
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  const entry = p.store.mergeQueue.insert({ pr: 1, branch: "owner", worktree: wtReal, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: 1 } as never);
+  const token = mintScopedToken(p, "queue-run", ["queue"]);
+
+  const ctx = p.ctx();
+  ctx.env.PATH = `${dirname(fake.bin)}:${ctx.env.PATH}`;
+  (ctx.cfg as unknown as { featureFlags: Record<string, boolean> }).featureFlags = { auto_merge: false };
+
+  const server = createWorkerServer({ store: p.store, token, now: () => 1, runsDir: p.runsDir, askWaitMs: 1, cfg: ctx.cfg, env: ctx.env, ctx });
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  await server.connect(transport);
+  await client.start();
+  let id = 0;
+  const pending = new Map<number, (result: any) => void>();
+  client.onmessage = (message: any) => { if ("id" in message) pending.get(Number(message.id))?.(message); };
+  const request = (method: string, params: unknown): Promise<any> => new Promise(resolve => {
+    const next = ++id; pending.set(next, resolve); void client.send({ jsonrpc: "2.0", id: next, method, params });
+  });
+  await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "s9-5-test", version: "0" } });
+  await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  const call = (name: string, args: unknown) => request("tools/call", { name, arguments: args });
+  try {
+    const dry = await call("pr_merge", { cwd: wtReal, dry_run: true });
+    assert.equal(dry.result?.isError, undefined, JSON.stringify(dry));
+    assert.equal(dry.result.structuredContent.gates.find((g: { name: string }) => g.name === "auto_merge")?.ok, false,
+      "expected a failing auto_merge gate on the dry-run recheck");
+    assert.equal(p.store.mergeQueue.get(entry.id)?.state, "integrating", "a dry run must never write queue state");
+
+    assert.equal(p.store.mergeQueue.cas(entry.id, { state: "integrating" }, { state: "merging", updated_at: 2 }), true);
+    const real = await call("pr_merge", { cwd: wtReal, dry_run: false });
+    assert.equal(real.result?.isError, undefined, JSON.stringify(real));
+    assert.equal(p.store.mergeQueue.get(entry.id)?.state, "awaiting_human_merge",
+      `the real merge attempt on an already-merging entry must transition to awaiting_human_merge, got ${JSON.stringify(real.result?.structuredContent)}`);
+    assert.equal(real.result.structuredContent.next_step, "ready for human merge; wait with pr_watch {until: \"merged\"}");
+  } finally { await client.close(); }
+});
+
 test("S10: batch child tags identify the owning run and attempt despite caller tags", async t => {
   const f = await f4WorkerFixture(); t.after(() => f.close());
   const callerTags = { queue_child_of: "foreign", queue_batch_id: "foreign", queue_attempt: "foreign" };

@@ -390,6 +390,16 @@ test("a clean finalize completes the queue step and ends the session finalized",
   assert.equal(setup.queueStopCalls, 1);
 });
 
+test("S6 finalize's queue-stop step is a no-op when features.merge_queue is false, leaving other steps untouched", async () => {
+  const setup = fixture(); const { ctx, deps, worktrees } = setup;
+  ctx.cfg.featureFlags = { merge_queue: false };
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "safe"]));
+  const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(result.done, true);
+  assert.equal(setup.queueStopCalls, 0, "deps.queueDriver.stop must not be called while merge_queue is disabled");
+  assert.equal(ctx.store.session.state, "finalized");
+});
+
 test("removal requires merged and clean check results from git", async () => {
   const { ctx, deps, worktrees, eventLog } = fixture({ names: ["merged-clean", "merged-dirty", "unmerged-clean"] });
   const [mergedClean, mergedDirty, unmergedClean] = worktrees;

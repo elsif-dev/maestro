@@ -72,6 +72,45 @@ test("queue status without --json prints driver health before entries", async t 
   assert.match(status.stdout, /position=1  eta_s=1080 \(~18m\)\n$/);
 });
 
+test("S4: queue CLI subcommands print the disabled+next_step result, text and --json, when features.merge_queue is false", async t => {
+  const p = makeProject(CONFIG + "features: {merge_queue: false}\nissue_tracker: {kind: github, repo: o/r}\n");
+  t.after(() => p.store.close());
+  commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin"), {
+    pulls: [{ number: 1, head: "main", base: "main", title: "t", body: "", state: "open", merged: false, sha: "sha", labels: [] }],
+  });
+  writePr(p.store, p.root, { number: 1, url: "https://github.com/o/r/pull/1", branch: "main", base: "main", rounds: 0, reruns: {} });
+  const env = { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+
+  const enqueueJson = await maestro(p, ["queue", "enqueue", "--report-to", "controller", "--json"], { env });
+  assert.equal(enqueueJson.code, 0, enqueueJson.stderr);
+  assert.equal(enqueueJson.json?.disabled, true, JSON.stringify(enqueueJson.json));
+  assert.equal(typeof enqueueJson.json?.next_step, "string");
+
+  const statusJson = await maestro(p, ["queue", "status", "--json"], { env });
+  assert.equal(statusJson.code, 0, statusJson.stderr);
+  assert.equal(statusJson.json?.driver?.state, "disabled", JSON.stringify(statusJson.json));
+  assert.equal(typeof statusJson.json?.driver?.next_step, "string");
+  const statusText = await maestro(p, ["queue", "status"], { env });
+  assert.equal(statusText.code, 0, statusText.stderr);
+  assert.match(statusText.stdout, /^driver: disabled/);
+
+  const resumeJson = await maestro(p, ["queue", "resume", "--json"], { env });
+  assert.equal(resumeJson.code, 0, resumeJson.stderr);
+  assert.equal(resumeJson.json?.disabled, true, JSON.stringify(resumeJson.json));
+  assert.equal(typeof resumeJson.json?.next_step, "string");
+
+  const waitJson = await maestro(p, ["queue", "wait", "--pr", "1", "--json"], { env });
+  assert.equal(waitJson.code, 0, waitJson.stderr);
+  assert.equal(waitJson.json?.disabled, true, JSON.stringify(waitJson.json));
+  assert.equal(typeof waitJson.json?.next_step, "string");
+
+  const dequeueJson = await maestro(p, ["queue", "dequeue", "--pr", "1"], { env });
+  assert.equal(dequeueJson.code, 0, dequeueJson.stderr);
+  assert.equal(dequeueJson.json?.disabled, true, JSON.stringify(dequeueJson.json));
+  assert.equal(typeof dequeueJson.json?.next_step, "string");
+});
+
 test("F5 S6: CLI mismatch block preserves full 40/64-character tree and SHA identifiers", async t => {
   const p = makeProject(); t.after(() => p.store.close());
   const sha = "1b2c3d4e5f60718293a4b5c6d7e8f90123456789";

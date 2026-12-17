@@ -35,10 +35,11 @@ export const USAGE = `usage: maestro <command> [options]
   pr create --title T (--body B | --body-file F) [--base B] [--draft] [--replace] [--no-closes]
   pr watch [--interval S] [--appear S] [--timeout MIN]
   pr rerun <check>
-  pr merge [--dry-run] [--json]
+  pr merge [--dry-run] [--user-requested] [--json]
   queue enqueue --report-to S | status [--json] | dequeue [--pr N]
   queue resume [--foreground] [--json]
   queue wait --pr N [--for S] [--json]
+  features [--json]
   session kickoff [--cursor C] [--json]
   lease exec [--kind suite|file|compile|install] [--attach ID] [--tool-use-id ID] -- <command...>
   session restart [--branch BRANCH]... [--cursor C] [--json]
@@ -124,7 +125,7 @@ const SPECS: Record<string, Spec> = {
     title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
     base: { type: "string" }, draft: { type: "boolean" }, replace: { type: "boolean" }, "no-closes": { type: "boolean" }, cwd: { type: "string" },
     interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
-    "dry-run": { type: "boolean" }, json: { type: "boolean" },
+    "dry-run": { type: "boolean" }, "user-requested": { type: "boolean" }, json: { type: "boolean" },
   },
   queue: {
     "report-to": { type: "string" }, pr: { type: "string" }, session: { type: "string" },
@@ -132,6 +133,7 @@ const SPECS: Record<string, Spec> = {
     foreground: { type: "boolean" }, for: { type: "string" },
     qa: { type: "string" }, "base-tree": { type: "string" }, "qa-run-id": { type: "string" },
   },
+  features: { json: { type: "boolean" } },
   session: { phase: { type: "string" }, session: { type: "string" }, prepare: { type: "string" }, outcome: { type: "string", multiple: true }, "outcomes-file": { type: "string" }, branch: { type: "string", multiple: true }, cursor: { type: "string" }, json: { type: "boolean" } },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },

@@ -627,6 +627,16 @@ test("F9 S5: entries and queue are the same array", async t => {
   assert.equal(Number.isInteger(live.eta_s), true);
 });
 
+test("T505 S5: status reports the driver disabled when features.merge_queue is false, even with a stale lock row", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  p.store.mergeQueue.setLock({ heartbeat_at: p.ctx().now(), state: "legacy", generation: 2, stalled_reason: "repeated drain without progress", stalled_at: p.ctx().now() });
+  const ctx = p.ctx();
+  (ctx.cfg as unknown as { featureFlags: Record<string, boolean> }).featureFlags = { merge_queue: false, auto_merge: true };
+  const result = await queueStatus(ctx);
+  assert.equal(result.driver.state, "disabled");
+  assert.equal(typeof (result.driver as unknown as { next_step?: string }).next_step, "string");
+});
+
 test("F9 S8: bounced status position is -1 and its eta_s follows the live sequence", async t => {
   const p = makeProject(); t.after(() => p.store.close());
   const live = p.store.mergeQueue.insert({ pr: 40, branch: "live", worktree: "/live", report_to: "o", enqueued_at: 1, state: "queued", updated_at: 1 });

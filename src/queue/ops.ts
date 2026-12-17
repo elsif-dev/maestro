@@ -27,6 +27,7 @@ const recoveryEpoch = randomUUID();
 
 export type QueueNextDeps = { labels?: (pr: number) => Promise<readonly string[]>; stack?: StackBoundary<QueueEntry>; processAlive?: DriverDeps["processAlive"] };
 type BatchClaimResult = { entry: QueueEntry | null; warnings: string[]; batch_id?: string; members?: { pr: number; worktree: string; branch: string }[]; stack_worktree?: string };
+type QueueNextResult = BatchClaimResult | { disabled: true; next_step: string };
 
 function requireRun(ctx: Ctx, session: string | undefined): QueueLock {
   const lock = ctx.store.mergeQueue.lock();
@@ -58,6 +59,13 @@ async function withQueueErrorsAsync<T>(fn: () => Promise<T>): Promise<T> {
     if (e instanceof QueueError) throw new UsageError(e.message);
     throw e;
   }
+}
+
+export const QUEUE_DISABLED_NEXT_STEP = "the merge queue is disabled (features.merge_queue: false); use pr_merge (maestro pr merge) directly";
+
+/** Short-circuits every queue op (enqueue/status/dequeue/next/wait/resume) while the merge queue is turned off. */
+export function queueDisabledResult(ctx: Ctx): { disabled: true; next_step: string } | undefined {
+  return ctx.cfg.featureFlags?.merge_queue === false ? { disabled: true, next_step: QUEUE_DISABLED_NEXT_STEP } : undefined;
 }
 
 /** The default branch of any owner worktree, matching the driver's batch main ref. */
@@ -146,7 +154,10 @@ function clientFor(ctx: Ctx, worktree: string, bin?: string) {
 
 export async function queueEnqueue(
   ctx: Ctx, o: { cwd: string; reportTo: string; bin?: string },
-): Promise<{ entry: QueueEntry; entry_id: number; position: number; created: boolean; queue: Awaited<ReturnType<typeof ensureQueueDriver>>; notify?: string; warnings: string[]; status: string }> {
+): Promise<{ entry: QueueEntry; entry_id: number; position: number; created: boolean; queue: Awaited<ReturnType<typeof ensureQueueDriver>>; notify?: string; warnings: string[]; status: string }
+  | { disabled: true; next_step: string }> {
+  const disabled = queueDisabledResult(ctx);
+  if (disabled) return disabled;
   validateReportTo(o.reportTo);
   const worktree = worktreeOf(o.cwd, ctx.env);
   const state = readPr(ctx.store, worktree);
@@ -160,9 +171,9 @@ export async function queueEnqueue(
   return { entry, entry_id: entry.id, position, created, queue, ...queue, warnings };
 }
 
-export type StatusEntry = QueueEntry & { batch_id?: string; position?: number; eta_s?: number; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
+export type StatusEntry = QueueEntry & { batch_id?: string; position?: number; eta_s?: number; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string; next_step?: string };
 export type QueueStatus = { entries: StatusEntry[]; queue: StatusEntry[]; lock: QueueLock | null;
-  driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" | "aborted" };
+  driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" | "aborted" } | { state: "disabled"; next_step: string };
   incident: { batch_id: string; landed_pr: number; merge_sha: string; expected_tree: string; actual_tree: string | null;
     state: "pending_comparison" | "confirmed_mismatch"; drain: "stopped"; next_step: string } | null };
 
@@ -262,7 +273,35 @@ function readBatchEta(ctx: Ctx): BatchEta {
   };
 }
 
+export const AWAITING_HUMAN_MERGE_NEXT_STEP = `ready for human merge; wait with pr_watch {until: "merged"}`;
+
+/**
+ * Re-checks a PR awaiting a human merge: a confirmed merge promotes the entry and closes its
+ * batch, then re-kicks the driver if anything is still queued behind it. A thrown `get` or a
+ * merged PR with no recorded sha leaves the entry unchanged (still awaiting).
+ */
+export async function promoteIfMerged(ctx: Ctx, entry: QueueEntry, bin?: string): Promise<QueueEntry> {
+  if (entry.state !== "awaiting_human_merge") return entry;
+  let pull: { merged: boolean; mergeSha: string | null };
+  try { pull = await clientFor(ctx, entry.worktree, bin).get(entry.pr); }
+  catch { return entry; }
+  if (!pull.merged || !pull.mergeSha?.trim()) return entry;
+  const updated = transition(ctx.store, ctx.now(), entry.pr, "merged", { merge_sha: pull.mergeSha });
+  const batchId = ctx.store.mergeQueue.batches.forEntry(updated.id);
+  // closeTerminal only closes when every member is terminal (sqlite.ts); awaiting_human_merge
+  // is produced only for one-member batches, so this cannot close a batch with unsettled siblings.
+  if (batchId !== undefined) ctx.store.mergeQueue.batches.closeTerminal(batchId, ctx.now());
+  const entries = ctx.store.mergeQueue.list({});
+  if (entries.some(e => e.state === "queued") && !entries.some(e => e.state === "awaiting_human_merge")) await ensureQueueDriver(ctx);
+  return updated;
+}
+
 export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise<QueueStatus> {
+  const disabled = queueDisabledResult(ctx);
+  if (disabled) return { entries: [], queue: [], lock: null, driver: { state: "disabled", next_step: disabled.next_step }, incident: null };
+  for (const entry of ctx.store.mergeQueue.list({}).filter(e => e.state === "awaiting_human_merge")) {
+    await promoteIfMerged(ctx, entry);
+  }
   const read = readBatchEta(ctx);
   const byId = new Map(read.entries.map(entry => [entry.id, entry]));
   const entries: StatusEntry[] = read.entries.map(entry => {
@@ -278,6 +317,7 @@ export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise
           merged: batch.members.filter(item => byId.get(item.entry_id)?.state === "merged").length };
       }
     }
+    if (entry.state === "awaiting_human_merge") row.next_step = AWAITING_HUMAN_MERGE_NEXT_STEP;
     if (terminal) return row;
     const eta = read.batchOf(entry);
     row.position = position(ctx.store, entry.pr);
@@ -303,7 +343,9 @@ export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise
 
 export async function queueDequeue(
   ctx: Ctx, o: { pr?: number; cwd: string; bin?: string }, deps?: Pick<DriverDeps, "processAlive">,
-): Promise<{ entry: QueueEntry; warnings: string[] }> {
+): Promise<{ entry: QueueEntry; warnings: string[] } | { disabled: true; next_step: string }> {
+  const disabled = queueDisabledResult(ctx);
+  if (disabled) return disabled;
   const worktree = worktreeOf(o.cwd, ctx.env);
   let pr = o.pr;
   if (pr === undefined) {
@@ -331,7 +373,9 @@ export async function queueDequeue(
 export async function queueNext(
   ctx: Ctx, o: { session: string; bin?: string },
   deps: QueueNextDeps = {},
-): Promise<BatchClaimResult> {
+): Promise<QueueNextResult> {
+  const disabled = queueDisabledResult(ctx);
+  if (disabled) return disabled;
   const lock = requireRun(ctx, o.session);
   if (!Number.isFinite(lock.generation)) throw new UsageError("stale_queue_run: queue generation is invalid");
   const heartbeat = () => {
@@ -415,10 +459,15 @@ export async function queueNext(
       return result;
     } finally { ctx.store.mergeQueue.batches.casResolveCursor(batch.id, recoveryToken, null, ctx.now()); }
   }
+  for (const awaiting of ctx.store.mergeQueue.list({}).filter(entry => entry.state === "awaiting_human_merge")) {
+    await promoteIfMerged(ctx, awaiting, o.bin);
+  }
   const entries = ctx.store.mergeQueue.list({});
-  if (entries.some(entry => ACTIVE.includes(entry.state))) { heartbeat(); return { entry: null, warnings: [] }; }
+  if (entries.some(entry => ACTIVE.includes(entry.state) || entry.state === "awaiting_human_merge")) { heartbeat(); return { entry: null, warnings: [] }; }
   const queued = entries.filter(entry => entry.state === "queued");
-  if (queued.length < 2 || ctx.cfg.merge_queue.batch_size < 2) {
+  // Never stack a second PR on top of one that cannot yet be confirmed merged (#505).
+  const batchSize = ctx.cfg.featureFlags?.auto_merge === false ? 1 : ctx.cfg.merge_queue.batch_size;
+  if (queued.length < 2 || batchSize < 2) {
     const entry = ctx.store.tx(() => { const claimed = claimNext(ctx.store, ctx.now(), lock.run_allowlist ?? []); heartbeat(); return claimed; });
     const warnings = entry ? await mirror(clientFor(ctx, entry.worktree, o.bin), entry.pr, entry.state) : [];
     return { entry, warnings };
@@ -429,8 +478,8 @@ export async function queueNext(
   });
   const readWindow = async (source: readonly QueueEntry[]) => {
     const byPr = new Map<number, readonly string[]>();
-    for (const entry of source.slice(0, ctx.cfg.merge_queue.batch_size)) byPr.set(entry.pr, await labels(entry.pr));
-    return effectiveWindow(source, ctx.cfg.merge_queue.batch_size, entry => hasSoloLabel(byPr.get(entry.pr) ?? []));
+    for (const entry of source.slice(0, batchSize)) byPr.set(entry.pr, await labels(entry.pr));
+    return effectiveWindow(source, batchSize, entry => hasSoloLabel(byPr.get(entry.pr) ?? []));
   };
   let window = await readWindow(queued);
   const confirmed = await readWindow(window);
@@ -535,8 +584,12 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
   | { entry_id: number; pr: number; state: "bounced"; reason: string; next_step: string; stacked_head?: StackedHead }
   | { entry_id: number; pr: number; state: "failed"; reason: string; stacked_head?: StackedHead }
   | { entry_id: number; pr: number; state: "dequeued" }
+  | { entry_id: number; pr: number; state: "awaiting_human_merge"; next_step: string }
   | { entry_id: number; pr: number; pending: true; state: QueueState; position: number; batch_id: string; eta_s: number; batch_activity?: string; stacked_head?: StackedHead; driver?: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } }
+  | { disabled: true; next_step: string }
 > {
+  const disabled = queueDisabledResult(ctx);
+  if (disabled) return disabled;
   const selected = ctx.store.mergeQueue.latest(o.pr);
   if (!selected) throw new UsageError(`no merge queue entry for pr ${o.pr}`);
   const seconds = o.for === undefined || Number.isNaN(o.for) ? WAIT_DEFAULT_SEC : o.for;
@@ -566,6 +619,11 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
       return { entry_id: entry.id, pr: entry.pr, state: "failed", reason: entry.reason!, ...(stacked ? { stacked_head: stacked } : {}) };
     }
     if (entry.state === "dequeued") return { entry_id: entry.id, pr: entry.pr, state: "dequeued" };
+    if (entry.state === "awaiting_human_merge") {
+      const promoted = await promoteIfMerged(ctx, entry);
+      if (promoted.state === "merged") return { entry_id: promoted.id, pr: promoted.pr, state: "merged", merge_sha: promoted.merge_sha! };
+      return { entry_id: entry.id, pr: entry.pr, state: "awaiting_human_merge", next_step: AWAITING_HUMAN_MERGE_NEXT_STEP };
+    }
     // A launch still being confirmed is transient, so keep waiting, but explain it if the deadline arrives first.
     if (driver || ctx.now() >= deadline) {
       const reported = driver ?? uncertain;
@@ -577,6 +635,15 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
     }
     await sleep(100);
   }
+}
+
+/** `queue resume`/`merge_queue_resume` go through this wrapper instead of calling `ensureQueueDriver` directly, so a disabled queue refuses to resume. */
+export async function queueResume(
+  ctx: Ctx, options?: Parameters<typeof ensureQueueDriver>[2],
+): Promise<Awaited<ReturnType<typeof ensureQueueDriver>> | { disabled: true; next_step: string }> {
+  const disabled = queueDisabledResult(ctx);
+  if (disabled) return disabled;
+  return ensureQueueDriver(ctx, undefined, options);
 }
 
 export async function queueDriverConclude(
@@ -591,7 +658,9 @@ export async function queueDriverConclude(
     // An open batch with a non-terminal survivor still owns a live QA row. Conclude the generation
     // the same way as queued work; never fall through to legacy and strand that row.
     const liveBatch = hasLiveBisectSurvivor(ctx);
-    if (liveBatch || (!o.stopAfterRun && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued"))) {
+    const anyAwaiting = ctx.store.mergeQueue.list({}).some(entry => entry.state === "awaiting_human_merge");
+    const queuedClaimable = !anyAwaiting && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued");
+    if (liveBatch || (!o.stopAfterRun && queuedClaimable)) {
       continueGeneration(ctx, o.driverId, o.generation);
       return { action: "continue" };
     }

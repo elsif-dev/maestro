@@ -13,7 +13,7 @@ import type { IssueTracker as Tracker } from "../tracker/tracker.ts";
 import { judge } from "./checks.ts";
 import { prClient } from "./github-pr.ts";
 
-export type GateName = "pr-open" | "mergeable" | "checks" | "review-threads" | "blocking-issues" | "docs-approved" | "qa" | "reviewer" | "signoff" | "merge";
+export type GateName = "pr-open" | "mergeable" | "checks" | "review-threads" | "blocking-issues" | "docs-approved" | "qa" | "reviewer" | "signoff" | "auto_merge" | "merge";
 export type Gate = { name: GateName; ok: boolean; detail: string; error?: { op: "read" | "merge"; detail: string } };
 export type Kind = "user-facing" | "backend" | "mixed";
 export type GateDeps = {
@@ -24,6 +24,8 @@ export type GateDeps = {
   /** Issues whose open blockers fail the blocking-issues gate. */
   issueRefs: string[];
   changedPaths: string[];
+  /** Set only by a direct human-initiated `pr_merge --user-requested` call; never read from config or the queue. */
+  userRequested?: boolean;
 };
 
 const pass = (detail: string): Pick<Gate, "ok" | "detail"> => ({ ok: true, detail });
@@ -242,6 +244,12 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
   await add("reviewer", () => {
     if (treeError) throw treeError;
     return reviewed(d, o.worktree, o.pr, head, tree);
+  });
+  await add("auto_merge", () => {
+    const enabled = d.cfg.featureFlags?.auto_merge;
+    return enabled !== false || d.userRequested
+      ? pass("auto_merge is enabled")
+      : fail("auto_merge is disabled; hand off to a human to merge (a human may run pr merge --user-requested)");
   });
   if (kind !== "backend") await add("signoff", () => {
     const path = d.feature?.ref.folder ? join(d.feature.root, d.feature.ref.folder, "signoff.md") : branchPath;

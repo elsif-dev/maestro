@@ -238,7 +238,8 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
       results[worktree.path] = await finalizeWorktree(deps, ctx, o.sessionId, worktree as Worktree, outcome?.outcome ?? "no controller");
     }
     if (!callBudget.expired()) {
-      await step(ctx, o.sessionId, "queue-stop", String(o.sessionId), () => deps.queueDriver.stop());
+      const mergeQueueEnabled = ctx.cfg.featureFlags?.merge_queue !== false;
+      await step(ctx, o.sessionId, "queue-stop", String(o.sessionId), () => mergeQueueEnabled ? deps.queueDriver.stop() : undefined);
     } else return { done: false, next: String(worktrees.length), results };
     const anyIncomplete = worktrees.some(worktree => ["runs", "pane-close", "pane-check", "status", "commit", "serve", "workspace", "remove"].some(name => ctx.store.session.stepState(o.sessionId, name, worktree.path) === "failed" || ctx.store.session.stepState(o.sessionId, name, worktree.path) === "started")) || ctx.store.session.stepState(o.sessionId, "queue-stop", String(o.sessionId)) !== "done";
     ctx.store.session.setState(o.sessionId, anyIncomplete ? "partial" : "finalized", anyIncomplete ? undefined : ctx.now());
