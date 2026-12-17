@@ -325,3 +325,103 @@ test("S9: a single subscription candidate still carries its budget explanation",
   });
   assert.match(result.why, /budget R: codex .*%\/day \(7d, 12s old\)/);
 });
+
+// #514: rotation shares runs in proportion to budget rate instead of handing every pick to the highest R.
+const H = 3_600_000;
+function simulate(
+  windows: Record<string, { usedPct: number; resetsAt: number; name: string }>,
+  startTokens: Record<string, number>,
+  runs: number,
+  tokensPerRun = 100_000,
+): Map<string, number> {
+  const now = 1_792_620_000_000;
+  const names = Object.keys(windows);
+  const tiers = names.map((r) => tier(r, r as Runtime, [r]));
+  const cands = tiers.map((t) => ({ tier: t, model: t.models[0]! }));
+  const snapshots = new Map(names.map((r) => {
+    const w = windows[r]!;
+    return [r, { runtime: r, source: "cli" as const, at: now, windows: [{ name: w.name, usedPct: w.usedPct, resetsAt: now + w.resetsAt }] }];
+  }));
+  const tokens = new Map(names.map((r) => [r, startTokens[r] ?? 0]));
+  const picks = new Map(names.map((r) => [r, 0]));
+  for (let i = 0; i < runs; i++) {
+    const usage = names.map((r) => usageRow(r, r, r, 1, 1, tokens.get(r)!));
+    const head = rotate(cands, usage, new Set(names), tiers, "rotation", { now, overrides: new Map(), snapshots }).order[0]!;
+    picks.set(head.tier.runtime, picks.get(head.tier.runtime)! + 1);
+    tokens.set(head.tier.runtime, tokens.get(head.tier.runtime)! + tokensPerRun);
+  }
+  return picks;
+}
+
+test("#514: a near-reset runtime does not take every pick over a run of dispatches", () => {
+  const picks = simulate({
+    claude: { name: "7d", usedPct: 0.55, resetsAt: 2 * H },
+    grok: { name: "7d", usedPct: 0.3, resetsAt: 79 * H },
+    codex: { name: "7d", usedPct: 0.5, resetsAt: 71 * H },
+  }, {}, 60);
+  assert.ok(picks.get("claude")! < 60, `claude took ${picks.get("claude")} of 60`);
+  assert.ok(picks.get("claude")! > picks.get("grok")!, "the near-reset runtime still gets the largest share");
+  assert.ok(picks.get("grok")! > 0 && picks.get("codex")! > 0);
+});
+
+test("#514: a lower-R runtime with budget left still gets its share", () => {
+  // The issue's numbers: claude already carries 20x codex's 24h tokens and is near its reset.
+  const picks = simulate({
+    claude: { name: "7d", usedPct: 0.55, resetsAt: 2 * H },
+    grok: { name: "7d", usedPct: 0.3, resetsAt: 79 * H },
+    codex: { name: "7d", usedPct: 0.5, resetsAt: 71 * H },
+  }, { claude: 6_800_000, grok: 5_700_000, codex: 347_000 }, 40);
+  assert.ok(picks.get("codex")! >= 10, `codex got ${picks.get("codex")} of 40`);
+});
+
+test("#514: picks settle in proportion to budget rate", () => {
+  // Rates 2:1 (equal windows, half the remaining budget) -> about two thirds of the picks.
+  const picks = simulate({
+    a: { name: "7d", usedPct: 0.2, resetsAt: 100 * H },
+    b: { name: "7d", usedPct: 0.6, resetsAt: 100 * H },
+  }, {}, 90);
+  assert.ok(Math.abs(picks.get("a")! - 60) <= 2, `a got ${picks.get("a")} of 90`);
+});
+
+test("#514: a rate-limited runtime sorts last even with no load", () => {
+  const now = 1_792_620_000_000;
+  const codex = tier("codex", "codex", ["codex"]);
+  const claude = tier("claude", "claude", ["claude"]);
+  const tiers = [codex, claude];
+  const usage: ModelUsage[] = [
+    { runtime: "codex", tier: "codex", model: "codex", attempts: 1, counted: 0, tokens: 0, rateLimitedAt: now - 1000 },
+    usageRow("claude", "claude", "claude", 1, 1, 5_000_000),
+  ];
+  const snapshots = new Map([["claude", { runtime: "claude", source: "cli" as const, at: now, windows: [{ name: "7d", usedPct: 0.9, resetsAt: now + 100 * H }] }]]);
+  const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), usage, new Set(["codex", "claude"]), tiers, "rotation", { now, overrides: new Map(), snapshots });
+  assert.deepEqual(result.order.map((x) => x.tier.name), ["claude", "codex"]);
+});
+
+test("#514: a non-finite override rate never yields a NaN ordering, and a zero rate still sorts last", () => {
+  const now = 1_792_620_000_000;
+  const a = tier("a", "codex", ["a"]);
+  const b = tier("b", "claude", ["b"]);
+  const tiers = [a, b];
+  const win = (r: string, usedPct: number) => [r, { runtime: r, source: "cli" as const, at: now, windows: [{ name: "7d", usedPct, resetsAt: now + 100 * H }] }] as const;
+  const usage = [usageRow("codex", "a", "a", 1, 1, Number.POSITIVE_INFINITY), usageRow("claude", "b", "b", 1, 1, 1000)];
+  const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), usage, new Set(["codex", "claude"]), tiers, "rotation", {
+    now, overrides: new Map([["codex", Number.POSITIVE_INFINITY]]), snapshots: new Map([win("codex", 0.5), win("claude", 1)]),
+  });
+  assert.deepEqual(result.order.map((x) => x.tier.name), ["a", "b"]);
+});
+
+for (const [label, weight] of [["negative", -2], ["infinite", Number.POSITIVE_INFINITY], ["NaN", Number.NaN]] as const) {
+  test(`#514: a ${label} stored override weight sorts its runtime last instead of first`, () => {
+    const now = 1_792_620_000_000;
+    const a = tier("a", "codex", ["a"]);
+    const b = tier("b", "claude", ["b"]);
+    const tiers = [a, b];
+    const win = (r: string) => [r, { runtime: r, source: "cli" as const, at: now, windows: [{ name: "7d", usedPct: 0.5, resetsAt: now + 100 * H }] }] as const;
+    // a carries no load, so with a sane weight it would come first.
+    const usage = [usageRow("claude", "b", "b", 1, 1, 5_000_000)];
+    const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), usage, new Set(["codex", "claude"]), tiers, "rotation", {
+      now, overrides: new Map([["codex", weight]]), snapshots: new Map([win("codex"), win("claude")]),
+    });
+    assert.deepEqual(result.order.map((x) => x.tier.name), ["b", "a"]);
+  });
+}
