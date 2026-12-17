@@ -147,7 +147,19 @@ export function rotate(
       }))
       .filter((m): m is { idx: number; rate: NonNullable<(typeof m)["rate"]> } => m.rate !== null);
     if (measured.length > 1) {
-      const sorted = [...measured].sort((a, b) => b.rate.ratePerHour - a.rate.ratePerHour);
+      // Share in proportion to budget rate (#514): order by 24h runtime load per unit of
+      // rate, so each runtime's load settles at its share of the combined rate. A
+      // zero rate (rate-limited or exhausted) sorts last. Ties prefer the higher rate,
+      // then keep the load order (model load, ladder, model index).
+      const share = (m: (typeof measured)[number]) =>
+        m.rate.ratePerHour > 0 ? prepaid[m.idx]!.runtimeLoad / m.rate.ratePerHour : Number.POSITIVE_INFINITY;
+      const sorted = [...measured].sort((a, b) => {
+        const sa = share(a);
+        const sb = share(b);
+        if (sa !== sb) return sa - sb;
+        if (a.rate.ratePerHour !== b.rate.ratePerHour) return b.rate.ratePerHour - a.rate.ratePerHour;
+        return a.idx - b.idx;
+      });
       const after = sorted.map((m) => prepaid[m.idx]!);
       measured.forEach((m, k) => { prepaid[m.idx] = after[k]!; });
     }
