@@ -376,7 +376,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
     }
     if (sub === "validate-docs-home") {
       if (pos.length !== 2) throw new UsageError("usage: maestro workspace validate-docs-home <path> [--json]");
-      const result = validateDocsHome(resolve(io.cwd, pos[1]!));
+      const result = validateDocsHome(resolve(io.cwd, pos[1]!), io.cwd);
       if (v.json === true) json(io, result);
       else io.stdout.write(result.ok ? "ok\n" : `rejected: ${result.reason}\n`);
       return result.ok ? OK : ERROR;

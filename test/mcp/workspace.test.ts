@@ -64,7 +64,7 @@ test("S18 workspace_* MCP tools are registered and return DetectResult/CommitRes
     assert.deepEqual(detectResult.skipped, ["services/notes"]);
     assert.deepEqual(detectResult.services.map((s: { path: string }) => s.path).sort(), ["services/api", "services/shared", "services/web", "services/worker"]);
 
-    const validated = await c.call("workspace_validate_docs_home", { path: join(fixture.workspace, "docs") });
+    const validated = await c.call("workspace_validate_docs_home", { cwd: fixture.workspace, path: join(fixture.workspace, "docs") });
     assert.deepEqual(validated.result.structuredContent, { ok: true });
 
     const rejected = await c.call("workspace_validate_docs_home", { path: tempDir("maestro-not-a-repo-") });

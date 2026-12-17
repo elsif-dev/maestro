@@ -8,22 +8,83 @@ import { WorkspaceConfigSchema, WorkspacePlanSchema } from "./schema.ts";
 import { isValidGitMarker } from "./git-marker.ts";
 import type { CommitResult, WorkspacePlan } from "./types.ts";
 
-/** Walks up from `path` looking for a valid `.git` entry (directory or worktree file). */
-function isGitCheckout(path: string): boolean {
+/** Walks up from `path` looking for a valid `.git` entry (directory or worktree file); returns
+ * the first ancestor (inclusive) that has one, or `undefined` if none does. */
+function findCheckoutRoot(path: string): string | undefined {
   let dir = resolve(path);
   while (true) {
-    if (isValidGitMarker(join(dir, ".git"))) return true;
+    if (isValidGitMarker(join(dir, ".git"))) return dir;
     const parent = dirname(dir);
-    if (parent === dir) return false;
+    if (parent === dir) return undefined;
     dir = parent;
   }
 }
 
-/** Resolves `path` to absolute and checks it sits inside a git checkout; never throws. */
-export function validateDocsHome(path: string): { ok: true } | { ok: false; reason: string } {
+/** Resolves `path` for comparison: real-paths its deepest *existing* ancestor (so a symlinked
+ * ancestor can't defeat the containment check below) and re-appends any remaining, not-yet-
+ * existing segments literally, so a non-existent `docs/` under a real workspace still resolves
+ * under that workspace's real path. A component that `lstat` finds but that doesn't itself
+ * resolve (a dangling symlink) is reported instead of silently treated as missing, since
+ * `existsSync` alone can't tell "no such entry" from "a symlink to nowhere" apart. */
+function resolvedForCompare(path: string): { ok: true; path: string } | { ok: false; broken: string } {
+  let dir = resolve(path);
+  const remaining: string[] = [];
+  while (true) {
+    let lstat: ReturnType<typeof lstatSync> | undefined;
+    try {
+      lstat = lstatSync(dir);
+    } catch {
+      lstat = undefined;
+    }
+    if (lstat !== undefined) {
+      if (lstat.isSymbolicLink() && !existsSync(dir)) return { ok: false, broken: dir };
+      if (existsSync(dir)) break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    remaining.unshift(basename(dir));
+    dir = parent;
+  }
+  let real: string;
+  try {
+    real = realpathSync(dir);
+  } catch {
+    real = dir;
+  }
+  return { ok: true, path: remaining.length > 0 ? join(real, ...remaining) : real };
+}
+
+function isWithinOrEqual(child: string, root: string): boolean {
+  if (child === root) return true;
+  const rel = relative(root, child);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+/** Resolves `path` to absolute and checks it is a valid docs home; never throws.
+ *
+ * When `workspaceRoot` is given and `path` is that root or inside it, it passes outright: the
+ * workspace checkout is validated by its own caller (`commit()`'s `assertWorkspaceShape`, or the
+ * CLI/MCP's own `cwd`), so the default `docs/` inside it always passes even though `docs/` has
+ * no `.git` of its own. Otherwise `path` must itself be a git checkout root (a `.git` directory
+ * or a worktree `.git` file) — a plain subdirectory of some other repository is rejected even
+ * though it sits inside a git-tracked tree. */
+export function validateDocsHome(path: string, workspaceRoot?: string): { ok: true } | { ok: false; reason: string } {
   const abs = resolve(path);
-  if (isGitCheckout(abs)) return { ok: true };
-  return { ok: false, reason: `${abs} is not inside a git checkout` };
+  const resolvedAbs = resolvedForCompare(abs);
+  if (!resolvedAbs.ok) return { ok: false, reason: `${abs} goes through a broken symbolic link (${resolvedAbs.broken})` };
+
+  if (workspaceRoot !== undefined) {
+    const rootAbs = resolve(workspaceRoot);
+    if (isValidGitMarker(join(rootAbs, ".git"))) {
+      const resolvedRoot = resolvedForCompare(rootAbs);
+      if (resolvedRoot.ok && isWithinOrEqual(resolvedAbs.path, resolvedRoot.path)) return { ok: true };
+    }
+  }
+  const root = existsSync(abs) && statSync(abs).isDirectory() ? findCheckoutRoot(abs) : undefined;
+  if (root === undefined) return { ok: false, reason: `${abs} is not inside a git checkout` };
+  const resolvedRoot = resolvedForCompare(root);
+  if (resolvedRoot.ok && resolvedRoot.path === resolvedAbs.path) return { ok: true };
+  return { ok: false, reason: `${abs} is inside a git repository but is not itself a git checkout (its root is ${root})` };
 }
 
 function assertWorkspaceShape(workspaceRoot: string, env: Record<string, string>): void {
@@ -109,7 +170,7 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
   assertWorkspaceShape(workspaceAbs, env);
 
   const docsAbs = resolve(workspaceAbs, plan.docsHome);
-  const docsValidation = validateDocsHome(docsAbs);
+  const docsValidation = validateDocsHome(docsAbs, workspaceAbs);
   if (!docsValidation.ok) throw new Error(docsValidation.reason);
 
   const configuredOf = (relPath: string): boolean => existsSync(join(workspaceAbs, relPath, ".maestro", "config.yml"));

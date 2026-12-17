@@ -213,7 +213,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   server.registerTool("workspace_validate_docs_home", {
     description: "Check whether a path is a valid docs home (a git checkout) for a multi-service workspace, without throwing.",
     inputSchema: z.object({ cwd: z.string().optional(), path: z.string() }).strict(),
-  }, (a) => guarded(() => validateDocsHome(resolve(a.cwd ?? cwd, a.path))));
+  }, (a) => guarded(() => validateDocsHome(resolve(a.cwd ?? cwd, a.path), a.cwd ?? cwd)));
 
   server.registerTool("workspace_commit", {
     description: "Commit a confirmed workspace plan: write and commit .maestro/workspace.yml, and link each included, configured service.",

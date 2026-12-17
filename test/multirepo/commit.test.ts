@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
@@ -14,17 +15,87 @@ function env(home: string): Record<string, string> {
   return { PATH: process.env.PATH ?? "", HOME: home, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 }
 
-// S6: validateDocsHome accepts the default docs/ subpath and any other git-checkout path,
-// and rejects a non-git directory with a reason, never throwing.
+// S6: validateDocsHome accepts the default docs/ subpath (given the workspace root it lives
+// in) and any other git-checkout path, and rejects a non-git directory with a reason, never
+// throwing.
 test("S6 validateDocsHome accepts git checkouts and rejects a non-git directory", () => {
   const fixture = makeWorkspaceFixture();
-  assert.deepEqual(validateDocsHome(join(fixture.workspace, "docs")), { ok: true });
+  assert.deepEqual(validateDocsHome(join(fixture.workspace, "docs"), fixture.workspace), { ok: true });
   assert.deepEqual(validateDocsHome(fixture.services.api), { ok: true });
 
   const plainDir = tempDir("maestro-not-a-repo-");
   const rejected = validateDocsHome(plainDir);
   assert.equal(rejected.ok, false);
   if (!rejected.ok) assert.ok(rejected.reason.length > 0);
+});
+
+// Bounce #3: a plain subdirectory inside some *other* git repository must not pass just because
+// an ancestor happens to have a .git — it must itself be a checkout root (its own .git directory
+// or a worktree .git file). Another repo's own root, and a worktree of it, still pass.
+test("S6b validateDocsHome rejects a subdirectory of another repo, but accepts the repo's root and a worktree root", () => {
+  const home = tempDir("maestro-git-home-");
+  const gitEnv = env(home);
+  const otherRepo = tempDir("maestro-other-repo-");
+  initRepo(otherRepo);
+  writeFileSync(join(otherRepo, "README.md"), "x\n");
+  execFileSync("git", ["-C", otherRepo, "add", "-A"], { env: gitEnv });
+  execFileSync("git", ["-C", otherRepo, "commit", "-q", "-m", "init"], { env: gitEnv });
+
+  const sub = join(otherRepo, "sub");
+  mkdirSync(sub);
+  const rejected = validateDocsHome(sub);
+  assert.equal(rejected.ok, false);
+  if (!rejected.ok) assert.match(rejected.reason, /is inside a git repository but is not itself a git checkout/);
+
+  assert.deepEqual(validateDocsHome(otherRepo), { ok: true });
+
+  const worktreeDir = tempDir("maestro-worktree-");
+  rmSync(worktreeDir, { recursive: true, force: true });
+  execFileSync("git", ["-C", otherRepo, "worktree", "add", "-b", "wt-branch", worktreeDir], { env: gitEnv });
+  assert.deepEqual(validateDocsHome(worktreeDir), { ok: true });
+
+  // Unrelated to the workspace root given: still falls back to checking the path itself.
+  const wsHome = tempDir("maestro-unrelated-workspace-");
+  mkdirSync(wsHome, { recursive: true });
+  initRepo(wsHome);
+  const unrelatedRejected = validateDocsHome(sub, wsHome);
+  assert.equal(unrelatedRejected.ok, false);
+});
+
+// Reviewer fix: a non-existent docs path under a *symlinked* ancestor must not pass just
+// because the lexical path looks like it sits inside workspaceRoot — the symlink's target
+// (an external, plain, non-git directory) is what actually resolves, and it is outside the
+// workspace. A non-existent plain path directly under the workspace (no symlink involved)
+// still passes, matching S6's existing missing-docs/ case.
+test("S6c validateDocsHome rejects a non-existent path reached through a symlinked ancestor that escapes the workspace", () => {
+  const fixture = makeWorkspaceFixture();
+  const external = tempDir("maestro-external-plain-dir-");
+  symlinkSync(external, join(fixture.workspace, "link"), "dir");
+
+  const escaped = validateDocsHome(join(fixture.workspace, "link", "newdocs"), fixture.workspace);
+  assert.equal(escaped.ok, false);
+
+  assert.deepEqual(validateDocsHome(join(fixture.workspace, "docs"), fixture.workspace), { ok: true });
+});
+
+// Reviewer fix: a dangling symlink (one whose target doesn't exist) must be reported as such,
+// not silently treated the same as "no such entry" — existsSync can't tell the two apart, so
+// the walk must use lstatSync to notice the symlink itself exists even though it resolves to
+// nothing.
+test("S6d validateDocsHome reports a broken symbolic link by name instead of a generic rejection", () => {
+  const fixture = makeWorkspaceFixture();
+  const dangling = join(fixture.workspace, "dangling");
+  symlinkSync(join(fixture.workspace, "does-not-exist"), dangling, "dir");
+
+  const direct = validateDocsHome(dangling, fixture.workspace);
+  assert.equal(direct.ok, false);
+  if (!direct.ok) assert.match(direct.reason, /goes through a broken symbolic link/);
+  if (!direct.ok) assert.ok(direct.reason.includes(dangling));
+
+  const throughDangling = validateDocsHome(join(dangling, "newdocs"), fixture.workspace);
+  assert.equal(throughDangling.ok, false);
+  if (!throughDangling.ok) assert.match(throughDangling.reason, /goes through a broken symbolic link/);
+  if (!throughDangling.ok) assert.ok(throughDangling.reason.includes(dangling));
 });
 
 // S7: commit() calls validateDocsHome internally and throws before any write when the plan's
