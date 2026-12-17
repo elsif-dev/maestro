@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { parse } from "yaml";
+import { isValidGitMarker } from "./git-marker.ts";
 import type { DependencyEdge, DetectedService, DetectResult } from "./types.ts";
 
 function serviceName(servicePath: string): string {
@@ -25,7 +26,7 @@ export function detectServices(workspaceRoot: string): DetectedService[] {
   for (const child of readdirSync(servicesDir, { withFileTypes: true })) {
     if (!child.isDirectory()) continue;
     const childDir = join(servicesDir, child.name);
-    if (!existsSync(join(childDir, ".git"))) continue;
+    if (!isValidGitMarker(join(childDir, ".git"))) continue;
     services.push({
       path: `services/${child.name}`,
       configured: existsSync(join(childDir, ".maestro", "config.yml")),

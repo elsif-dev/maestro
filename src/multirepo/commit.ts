@@ -1,26 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { stringify } from "yaml";
 import { git } from "../worktree/worktree.ts";
 import { ensureGitignored } from "./gitignore.ts";
 import { readWorkspaceLink, removeWorkspaceLink, writeWorkspaceLink } from "./link.ts";
-import { WorkspaceConfigSchema } from "./schema.ts";
+import { WorkspaceConfigSchema, WorkspacePlanSchema } from "./schema.ts";
+import { isValidGitMarker } from "./git-marker.ts";
 import type { CommitResult, WorkspacePlan } from "./types.ts";
-
-/** True iff `gitPath` is a genuine `.git` marker: a repo directory (has `HEAD`, `objects/`,
- * `refs/`) or a worktree's `.git` file (content starts with `gitdir:`) — not an empty or
- * otherwise invalid directory/file that merely happens to be named `.git`. */
-function isValidGitMarker(gitPath: string): boolean {
-  if (!existsSync(gitPath)) return false;
-  const stat = statSync(gitPath);
-  if (stat.isDirectory()) {
-    return existsSync(join(gitPath, "HEAD")) && existsSync(join(gitPath, "objects")) && existsSync(join(gitPath, "refs"));
-  }
-  if (stat.isFile()) {
-    return readFileSync(gitPath, "utf8").trimStart().startsWith("gitdir:");
-  }
-  return false;
-}
 
 /** Walks up from `path` looking for a valid `.git` entry (directory or worktree file). */
 function isGitCheckout(path: string): boolean {
@@ -68,7 +54,21 @@ function removeStaleLink(workspaceRoot: string, servicePath: string): boolean {
 }
 
 export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<string, string>): CommitResult {
+  plan = WorkspacePlanSchema.parse(plan);
   const workspaceAbs = resolve(workspaceRoot);
+  const servicesDirAbs = join(workspaceAbs, "services");
+  if (existsSync(servicesDirAbs)) {
+    const realServicesDir = realpathSync(servicesDirAbs);
+    const expectedServicesDir = join(realpathSync(workspaceAbs), "services");
+    if (realServicesDir !== expectedServicesDir) {
+      throw new Error(`Refusing a symbolic link services directory: ${servicesDirAbs}`);
+    }
+  }
+  for (const entry of plan.services) {
+    const target = resolve(workspaceAbs, entry.path);
+    if (dirname(target) !== servicesDirAbs) throw new Error(`Invalid service path ${entry.path}; expected services/<name>`);
+    if (existsSync(target) && lstatSync(target).isSymbolicLink()) throw new Error(`Refusing a symbolic link service path: ${entry.path}`);
+  }
   assertWorkspaceShape(workspaceAbs, env);
 
   const docsAbs = resolve(workspaceAbs, plan.docsHome);

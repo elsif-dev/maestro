@@ -30,6 +30,17 @@ test("S1 detectServices lists api/web/shared/worker, counts a worktree .git file
   assert.deepEqual(result.skipped, ["services/notes"]);
 });
 
+test("detect skips children with invalid .git markers", () => {
+  const fixture = makeWorkspaceFixture();
+  const empty = join(fixture.servicesDir, "empty-marker");
+  const bogus = join(fixture.servicesDir, "bogus-marker");
+  mkdirSync(join(empty, ".git"), { recursive: true });
+  mkdirSync(bogus, { recursive: true });
+  writeFileSync(join(bogus, ".git"), "not a gitdir marker\n");
+  const detected = detect(fixture.workspace);
+  assert.deepEqual(detected.skipped, ["services/bogus-marker", "services/empty-marker", "services/notes"]);
+});
+
 // S2: inferEdges produces the fixture's package and openapi edges, each with a reason naming
 // the file and field, and the openapi edge's resolved path actually lands inside `api`'s dir.
 test("S2 inferEdges reports package and openapi edges with file/field reasons", () => {

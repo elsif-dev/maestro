@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
@@ -38,6 +38,52 @@ test("S7 commit() throws before writing when docsHome is not a git checkout", ()
   };
   assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)));
   assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
+});
+
+test("commit() rejects unsafe service paths before writing workspace files", () => {
+  for (const path of ["services/../../outside", "../x", "services/a/b", "/tmp/service"]) {
+    const fixture = makeWorkspaceFixture();
+    const plan: WorkspacePlan = { services: [{ path, include: false }], docsHome: join(fixture.workspace, "docs") };
+    assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)));
+    assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
+    assert.equal(existsSync(join(fixture.root, "outside")), false);
+  }
+});
+
+test("commit() rejects a service symlink before writing to the linked repository", () => {
+  const fixture = makeWorkspaceFixture();
+  const external = tempDir("maestro-external-service-");
+  initRepo(external);
+  writeFileSync(join(external, ".gitignore"), "existing\n");
+  symlinkSync(external, join(fixture.servicesDir, "foo"), "dir");
+  const workspaceYml = join(fixture.workspace, ".maestro", "workspace.yml");
+  const originalYaml = "services: []\ndocs_home: docs/\n";
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(workspaceYml, originalYaml);
+  const plan: WorkspacePlan = { services: [{ path: "services/foo", include: true }], docsHome: join(fixture.workspace, "docs") };
+  assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)), /symbolic link.*services\/foo/i);
+  assert.equal(readFileSync(workspaceYml, "utf8"), originalYaml);
+  assert.equal(existsSync(join(external, ".maestro", "workspace.link")), false);
+  assert.equal(readFileSync(join(external, ".gitignore"), "utf8"), "existing\n");
+});
+
+test("commit() rejects a symlinked services/ directory before writing anything", () => {
+  const fixture = makeWorkspaceFixture();
+  const external = tempDir("maestro-external-services-dir-");
+  const fooDir = join(external, "foo");
+  mkdirSync(join(fooDir, ".maestro"), { recursive: true });
+  initRepo(fooDir);
+  writeFileSync(join(fooDir, ".maestro", "config.yml"), "");
+  writeFileSync(join(external, ".gitignore"), "existing\n");
+
+  rmSync(fixture.servicesDir, { recursive: true, force: true });
+  symlinkSync(external, fixture.servicesDir, "dir");
+
+  const plan: WorkspacePlan = { services: [{ path: "services/foo", include: true }], docsHome: join(fixture.workspace, "docs") };
+  assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)));
+  assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
+  assert.equal(existsSync(join(fooDir, ".maestro", "workspace.link")), false);
+  assert.equal(readFileSync(join(external, ".gitignore"), "utf8"), "existing\n");
 });
 
 // S10: commit() writes a validated workspace.yml with confirmed order, docs_home (relative when
