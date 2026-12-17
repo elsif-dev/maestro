@@ -291,7 +291,8 @@ export async function promoteIfMerged(ctx: Ctx, entry: QueueEntry, bin?: string)
   // closeTerminal only closes when every member is terminal (sqlite.ts); awaiting_human_merge
   // is produced only for one-member batches, so this cannot close a batch with unsettled siblings.
   if (batchId !== undefined) ctx.store.mergeQueue.batches.closeTerminal(batchId, ctx.now());
-  if (ctx.store.mergeQueue.list({}).some(e => e.state === "queued")) await ensureQueueDriver(ctx);
+  const entries = ctx.store.mergeQueue.list({});
+  if (entries.some(e => e.state === "queued") && !entries.some(e => e.state === "awaiting_human_merge")) await ensureQueueDriver(ctx);
   return updated;
 }
 

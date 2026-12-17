@@ -175,7 +175,7 @@ test("lint skips prohibitions and historical references", () => {
 // original draft since the semantics map one-to-one onto the two real probes above.
 const MQ_CONFIG = `${BASE}issue_tracker:\n  kind: github\n  repo: o/r\n`;
 
-type MqGhState = { protectionHasMergeQueue: boolean; rulesetHasMergeQueue: boolean };
+type MqGhState = { protectionHasMergeQueue: boolean; rulesetHasMergeQueue: boolean; rulesFail?: boolean };
 
 function fakeMergeQueueGh(dir: string, init: MqGhState): { bin: string; set(patch: Partial<MqGhState>): void } {
   mkdirSync(dir, { recursive: true });
@@ -196,6 +196,8 @@ else if (argv.includes('graphql')) {
   if (!path) { process.stderr.write('gh: Not Found (HTTP 404)\n'); process.exitCode = 1; }
   else if (/^repos\/[^/]+\/[^/]+$/.test(path)) respond({ default_branch: 'main' });
   else if (path.includes('/rules/branches/')) {
+    if (s.rulesFail) { process.exitCode = 1; }
+    else
     respond(s.rulesetHasMergeQueue ? [{ type: 'merge_queue' }] : []);
   }
   else { process.stderr.write('gh: Not Found (HTTP 404)\n'); process.exitCode = 1; }
@@ -236,6 +238,18 @@ test("S11: neither branch protection nor rulesets mention merge_queue leaves the
   configureCheck(cwd, env, fake.bin);
   const cfg = loadConfig(cwd, env);
   assert.equal(cfg.featureFlags.merge_queue, true);
+});
+
+test("S11: GraphQL detects queue when branch-rules lookup fails", async (t) => {
+  const { detectMergeQueue } = await import("../../src/configure/merge-queue-detect.ts");
+  const { env, fake } = mqFixture(t, { protectionHasMergeQueue: true, rulesetHasMergeQueue: false, rulesFail: true });
+  assert.deepEqual(detectMergeQueue({ repo: "o/r", env, bin: fake.bin }), { result: "detected", note: "GitHub merge queue detected on main" });
+});
+
+test("S11: failed branch-rules and empty GraphQL remains an error", async (t) => {
+  const { detectMergeQueue } = await import("../../src/configure/merge-queue-detect.ts");
+  const { env, fake } = mqFixture(t, { protectionHasMergeQueue: false, rulesetHasMergeQueue: false, rulesFail: true });
+  assert.deepEqual(detectMergeQueue({ repo: "o/r", env, bin: fake.bin }), { result: "error", note: "branch-rules lookup failed" });
 });
 
 test("S11: the detection cache key follows the same repo rule as resolveRepo — issue_tracker.repo, else the origin remote", (t) => {

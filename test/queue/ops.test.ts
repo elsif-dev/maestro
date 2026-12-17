@@ -1898,6 +1898,20 @@ test("T505 S9 case 4: promoteIfMerged transitions to merged, closes the batch, a
   assert.equal(f.p.store.mergeQueue.get(blocked.id)?.state, "queued", "the blocked entry itself is not claimed by promoteIfMerged directly");
 });
 
+test("T505 S9: promoteIfMerged does not re-kick queued work behind another awaiting entry", async t => {
+  const f = fixture(t);
+  const a = f.p.store.mergeQueue.insert({ pr: 9, branch: "b9", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as QueueState, updated_at: 1 });
+  f.p.store.mergeQueue.insert({ pr: 10, branch: "b10", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "awaiting_human_merge" as QueueState, updated_at: 2 });
+  f.p.store.mergeQueue.insert({ pr: 11, branch: "b11", worktree: f.p.root, report_to: "owner", enqueued_at: 3, state: "queued", updated_at: 3 });
+  seedPr(f, 9, "b9");
+  f.fake.set({ pulls: (f.fake.state().pulls ?? []).map(p => p.number === 9 ? { ...p, state: "closed", merged: true, mergeSha: "sha" } : p) });
+  let hostCalls = 0;
+  f.ctx.mux = { name: "herdr", capabilities: new Set(), async host() { hostCalls++; return { fake_pane: true }; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {}, async findWorkspaceForCwd() { return { session: null, workspace: "fake-ws" }; } };
+  const promote = (queueOps as unknown as { promoteIfMerged: (ctx: typeof f.ctx, entry: QueueEntry) => Promise<QueueEntry> }).promoteIfMerged;
+  await promote(f.ctx, f.p.store.mergeQueue.get(a.id)!);
+  assert.equal(hostCalls, 0);
+});
+
 test("T505 S9: promoting a merged human-merge entry leaves a batch open while a sibling is non-terminal", async t => {
   const f = fixture(t);
   const awaiting = f.p.store.mergeQueue.insert({ pr: 19, branch: "b19", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "awaiting_human_merge" as QueueState, updated_at: 1 });

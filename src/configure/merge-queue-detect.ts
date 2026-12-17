@@ -29,10 +29,9 @@ const MERGE_QUEUE_QUERY = "query($owner:String!,$name:String!,$branch:String!){r
  * merge-queue field over REST, so detection needs two separate calls — the branch-rules
  * `GET repos/{repo}/rules/branches/{branch}` is GitHub's get-rules-for-a-branch endpoint;
  * it returns active repository and organization rulesets, including `type: "merge_queue"`.
- * A hit skips the GraphQL `mergeQueue`
- * lookup (covers classic protection). `"absent"` is returned only when both calls succeeded
- * and neither found one; any call that fails or returns an unexpected shape is `"error"`
- * (inconclusive), never treated as "not detected".
+ * A rules hit skips the GraphQL `mergeQueue` lookup (covers classic protection). When rules
+ * cannot be checked, GraphQL still gets a chance to detect a queue; without a hit the result
+ * remains `"error"`. `"absent"` requires both calls to succeed and find no queue.
  */
 export function detectMergeQueue(o: { repo: string; env: Record<string, string | undefined>; bin?: string }): MergeQueueDetection {
   const bin = o.bin ?? "gh";
@@ -44,8 +43,8 @@ export function detectMergeQueue(o: { repo: string; env: Record<string, string |
 
   // This endpoint includes applicable organization rulesets; no separate rulesets lookup is needed.
   const rules = api([`repos/${o.repo}/rules/branches/${encodeURIComponent(defaultBranch)}`]);
-  if (!rules.ok || !Array.isArray(rules.json)) return { result: "error", note: "branch-rules lookup failed" };
-  if (rules.json.some((r) => r && typeof r === "object" && r.type === "merge_queue")) {
+  const rulesFailed = !rules.ok || !Array.isArray(rules.json);
+  if (!rulesFailed && rules.json.some((r: any) => r && typeof r === "object" && r.type === "merge_queue")) {
     return { result: "detected", note: `GitHub merge queue detected on ${defaultBranch}` };
   }
 
@@ -57,11 +56,12 @@ export function detectMergeQueue(o: { repo: string; env: Record<string, string |
     "-f", `name=${name}`,
     "-f", `branch=${defaultBranch}`,
   ], o.env);
-  if (!gql.ok) return { result: "error", note: "graphql mergeQueue lookup failed" };
+  if (!gql.ok) return { result: "error", note: rulesFailed ? "branch-rules lookup failed" : "graphql mergeQueue lookup failed" };
   const repository = gql.json?.data?.repository;
   if (repository === null || repository === undefined || typeof repository !== "object" || !Object.hasOwn(repository, "mergeQueue")) {
-    return { result: "error", note: "graphql mergeQueue lookup failed" };
+    return { result: "error", note: rulesFailed ? "branch-rules lookup failed" : "graphql mergeQueue lookup failed" };
   }
   if (repository.mergeQueue != null) return { result: "detected", note: `GitHub merge queue detected on ${defaultBranch}` };
+  if (rulesFailed) return { result: "error", note: "branch-rules lookup failed" };
   return { result: "absent" };
 }
