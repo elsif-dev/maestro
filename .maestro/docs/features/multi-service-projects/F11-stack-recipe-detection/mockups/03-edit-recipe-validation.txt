@@ -1,0 +1,32 @@
+Editing recipe for services/api. Current values are offered as defaults.
+
+start command [docker compose -f docker-compose.yml up -d]: docker compose -f docker-compose.yml up -d
+stop command  [docker compose -f docker-compose.yml down]: docker compose -f docker-compose.yml down
+health check  [curl -f http://localhost:8080/health]: curl -f http://localhost:8080/health
+ports [8080, 9090; comma-separated, 1–65535]: 8080, 70000
+
+Invalid port 70000: ports must be whole numbers from 1 through 65535.
+Your other edits are kept. Enter ports again [8080, 9090]: 8080, 9090
+
+width [2; positive whole number]: two
+Invalid width “two”: enter a positive whole number.
+Your other edits are kept. Enter width again [2]: 3
+
+expected RSS in MiB [1024; positive whole number]: 1536
+
+Updated recipe:
+  start:  docker compose -f docker-compose.yml up -d
+  stop:   docker compose -f docker-compose.yml down
+  health: curl -f http://localhost:8080/health
+  ports:  8080, 9090
+  width:  3; expected RSS: 1536 MiB
+
+┌─ Save this edited recipe for services/api? ────────────────────────────┐
+│ 1. Confirm edited recipe [recommended]                                 │
+│    Include these values in the workspace plan.                         │
+│ 2. Keep editing                                                        │
+│    Return to the field prompts.                                        │
+│ 3. Skip recipe                                                         │
+│    Keep services/api included without a recipe entry.                  │
+└───────────────────────────────────────────────────────────────────────┘
+> _

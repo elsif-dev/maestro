@@ -1,0 +1,19 @@
+$ maestro workspace detect
+
+services:
+  services/api      configured
+    recipe proposed: start, stop, health; ports 8080, 9090; width 2; RSS 1024 MiB
+      start from docker-compose.yml; stop from docker-compose.yml
+      health from docker-compose.yml; ports from docker-compose.yml, .maestro/config.yml
+  services/shared   unconfigured
+    recipe: none (no supported source found)
+  services/web      configured
+    recipe proposed: start, stop, health; no ports; width 2; RSS 1024 MiB
+      start from Procfile; stop and health from package.json
+  services/worker   configured
+    recipe proposed: start, stop, health; no ports; width 2; RSS 1024 MiB
+      start, stop and health from Makefile
+      note: Procfile also defines 'worker'; only 'web' was used as start.
+
+Nothing was written. Use /maestro:configure to review and confirm recipes.
+Use --json for the DetectResult fields, including proposedRecipe.sources and notes.

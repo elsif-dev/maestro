@@ -1,0 +1,9 @@
+Recipe review:
+
+  services/api      proposal available; confirm, edit or skip
+  services/shared   no recipe proposal; no supported source found. Continue.
+  services/web      proposal available; confirm, edit or skip
+  services/worker   proposal available; confirm, edit or skip
+
+No question is asked for services/shared. Detection succeeded for the other services.
+No recipe entry will be written for services/shared unless one is entered through a supported later flow.

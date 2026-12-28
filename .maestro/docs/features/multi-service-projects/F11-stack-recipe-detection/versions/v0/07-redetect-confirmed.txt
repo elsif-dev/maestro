@@ -1,0 +1,23 @@
+Re-running detection in /home/jo/acme-workspace ...
+
+services/api has a recipe already confirmed in workspace.yml:
+  start:  docker compose -f docker-compose.yml up -d
+  stop:   docker compose -f docker-compose.yml down
+  health: curl -f http://localhost:8080/health
+  ports:  8080, 9090
+  width:  2; expected RSS: 1024 MiB
+
+Fresh source scan differs: docker-compose.yml now declares port 8081.
+The saved recipe is kept as-is unless you choose to edit it.
+
+┌─ Existing recipe for services/api ────────────────────────────────────┐
+│ 1. Keep already-confirmed recipe [recommended]                         │
+│    Carry it forward unchanged; ignore this fresh proposal.             │
+│ 2. Edit recipe                                                         │
+│    Review and save values you choose.                                  │
+│ 3. Skip recipe                                                         │
+│    Remove recipe from the next workspace plan; service remains included.│
+└───────────────────────────────────────────────────────────────────────┘
+> 1
+
+The confirmed recipe is carried forward byte-for-byte.

@@ -1,0 +1,10 @@
+Recipe for services/web was skipped.
+services/web remains included in this workspace; no recipe was added.
+
+Commit result for that service:
+  services/web
+
+workspace.yml entry:
+  - services/web
+
+The service is stored as a plain path entry, not an object with an empty recipe.
