@@ -4,6 +4,7 @@ import { stringify } from "yaml";
 import { git } from "../worktree/worktree.ts";
 import { ensureGitignored } from "./gitignore.ts";
 import { readWorkspaceLink, removeWorkspaceLink, writeWorkspaceLink } from "./link.ts";
+import { openWorkspaceMainStore } from "./store.ts";
 import { WorkspaceConfigSchema, WorkspacePlanSchema } from "./schema.ts";
 import { isValidGitMarker } from "./git-marker.ts";
 import type { CommitResult, WorkspacePlan } from "./types.ts";
@@ -213,8 +214,10 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
   if (yamlChanged) writeFileSync(workspaceYmlPath, yamlText);
 
   const gitignoreResult = ensureGitignored(workspaceAbs, "services/");
+  const dbGitignoreResult = ensureGitignored(workspaceAbs, ".maestro/maestro.db*");
   const gitignoreChanges: CommitResult["gitignoreChanges"] = [
     { repo: workspaceAbs, line: "services/", added: gitignoreResult.added },
+    { repo: workspaceAbs, line: ".maestro/maestro.db*", added: dbGitignoreResult.added },
   ];
 
   // If the git commit below fails (e.g. a failing pre-commit hook), restore workspace.yml and
@@ -234,7 +237,7 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
       failures.push(`restore workspace.yml: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      if (gitignoreResult.added) {
+      if (gitignoreResult.added || dbGitignoreResult.added) {
         if (previousGitignore === undefined) unlinkSync(gitignorePath);
         else writeFileSync(gitignorePath, previousGitignore);
       }
@@ -261,6 +264,9 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
     }
     throw original;
   }
+
+  const workspaceStore = openWorkspaceMainStore(workspaceAbs);
+  workspaceStore.close();
 
   const linked: string[] = [];
   const unlinked: string[] = [];
