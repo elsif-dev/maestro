@@ -1,5 +1,5 @@
 # Architecture: Workspace-wide state store
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 Workspace-wide state store (#487)
 **PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@10796ba
 **User-visible:** no — F2 only creates a `node:sqlite` file and its schema plus an opener function; nothing it adds is invoked from a skill, CLI flag, or MCP tool that a human drives directly in this feature. `workspace_commit`/`commit()` (F1, already shipped) is the only user-facing trigger that ends up calling into this module, and F1's own sign-off already covers that walkthrough. Every consumer that gives this store user-visible behavior (PRIME's watch loop, the admission queue, ports, task trees, stacks) is F3/F6/F7/F8/F12, out of scope here.
