@@ -1,5 +1,5 @@
 # Architecture: Stack recipe detection
-**Status:** Draft
+**Status:** Approved
 **Feature:** F11 Stack recipe detection (#497)
 **PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@10796ba
 **UX:** .maestro/docs/features/multi-service-projects/F11-stack-recipe-detection/ux.md@068be01 (mockups/01–09)
