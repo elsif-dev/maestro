@@ -1,5 +1,5 @@
 # QA Plan: Workspace-wide state store
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 Workspace-wide state store (#487)
 **PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@10796ba
 
