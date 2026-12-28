@@ -1,0 +1,199 @@
+# Plan: Stack recipe detection
+
+**Status:** Draft
+**Feature:** F11 Stack recipe detection (#497)
+**PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@10796ba
+**Architecture:** .maestro/docs/features/multi-service-projects/F11-stack-recipe-detection/architecture.md@9a923d6
+**UX:** .maestro/docs/features/multi-service-projects/F11-stack-recipe-detection/ux.md@068be01 (mockups/01–09)
+**QA plan:** .maestro/docs/features/multi-service-projects/F11-stack-recipe-detection/qa-plan.md@b1e839f
+
+## Global constraints
+
+- Node `>=24.16`, ESM (`"type": "module"`). Erasable TypeScript only: no `enum`, no `namespace`, no parameter properties. Relative imports end in `.ts`. Runtime dependencies stay `yaml`, `zod`, and `@modelcontextprotocol/server`. No new dependency.
+- This slice does not read `process.env`. Only `src/config` and `src/runner` may read it. Do not add a read under `src/multirepo/`, `src/cli/`, `src/mcp/`, or the sign-off script. `detectStackRecipe` and its parsers take a service directory and read files. `stackRunning` takes an injected `exec`. `commit()` keeps the `env` argument it already has.
+- Work test first. Task 1 writes every automated scenario (S1–S13) as a failing test, and extends `makeWorkspaceFixture()` so those tests have the recipe sources to assert. Later tasks make those tests pass and must not weaken or delete an assertion Task 1 wrote. Tests fail for the right reason (missing module, missing export, or a wrong value), never a syntax error. Task 1 must run the suite below and read the failure before finishing.
+- Do not edit `architecture.md`, `ux.md`, `qa-plan.md`, the mockups, or the PRD. The PRD's F11 Issue cell stays empty; recording #497 there is outside this slice.
+- Reuse, do not reinvent: `yaml`'s `parse` / `stringify` (already used by `detect.ts` and `commit.ts`); `WorkspaceConfigSchema`'s zod style in `src/multirepo/schema.ts`; `readExistingConfig()`'s "bad YAML returns undefined, never throw" habit; `test/helpers/workspace-fixture.ts`'s `makeWorkspaceFixture` as the only workspace fixture. F11 adds no second fixture helper. Production `StackRecipe` / `StackRecipeProposal` types stay in `src/multirepo/`; the fixture's own `ServiceRecipe` descriptor stays a test-only description of planted files.
+- No `src/multirepo/` module imports `src/lease/`, `src/config/schema.ts`, or `loadConfig()`. Copy the 1–65535 integer port constraint into `StackRecipeSchema` locally. Width/RSS uses the constant `512 * 1024 ** 2` bytes per width unit, written in `recipe.ts`, matching `KIND_DEFAULTS.file` in `src/lease/size.ts` as a proportion only.
+- `RecipeSource` carries `width: number` even though architecture's interface snippet omitted it. The width decision needs the compose service count on the parsed source, and a port count is not a service count. `parseConfigPorts` sets `width: 0`. `mergeRecipeSources` sums `width` across the sources it was given, then applies a minimum of 1. Config contributes ports and no width.
+- Mockup sample numbers are illustrative where they disagree with the planted fixture and the width rule. `mockups/01` and `mockups/09` show `api` at width 2 / 1024 MiB and ports 8080, 9090. The fixture below plants compose ports 3000 and 4100, a config port 4200, and a `package.json` source whose commands lose to compose. Architecture sums that losing source, so `api` is width 3 and 1536 MiB. Tests and the CLI assert the fixture, and the line shape still follows `mockups/09`. The worker note text is architecture's sentence (`Procfile also defines 'worker'; only Makefile's start target was used`), not `mockups/09`'s "only 'web' was used" line.
+- **Assumption:** `web`'s `package.json` gains a `stop` script and no `health` script. `api` (compose) and `worker` (Makefile) both have health once the fixture lands, and `shared` has no proposal, so `web` is the included service whose proposal has no health check. That gives S14 two-file provenance (`Procfile` start, `package.json` stop) and gives S15 / `mockups/06` a real warning subject on `web`, which is the service qa-plan S15 names. Architecture's sign-off note that `web`'s `package.json` supplies `health` is covered by a temp-directory case in S2, not by the shared fixture. Override this assumption if sign-off should instead show `web` with health and some other service without it.
+- Run tests with `npm run test:file -- <files>` (never bare `node --test`). Tests never start a container, never invoke Docker, `make`, npm scripts, or Procfile commands, and never call a model CLI. `stackRunning` tests pass a fake `exec`. Git use stays as in the existing `test/multirepo/*.test.ts` helpers. After the last wave, the full suite `npm run test:quiet` must pass once; the controller runs that under a CPU lease (`lease_acquire`) before the PR.
+- `Tier: pool` means omit a tier override so configured routing balances runtimes. Tasks sharing a wave are independent and have disjoint `Files` lists. The controller reviews each diff with `git diff` and the `reviewer` role before commit. Every commit message this plan's tasks produce ends with these two lines, copied verbatim:
+
+  ```
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01CuiQujjv9fGbc1Mnet1mWx
+  ```
+
+- S14–S16 are manual sign-off scenarios. No task edits `qa-plan.md`. Task 3 commits the setup script those scenarios run. The inline `node -e` in qa-plan was written when the fixture lacked recipe sources; re-running that snippet after Task 1 would append a second sidecar, a second ports block, and a second Makefile. Sign-off runs `node scripts/seed-f11-recipe-signoff.ts` instead. No accounts and no credentials file.
+
+## Waves
+
+Wave 1 is Task 1 alone: failing tests for S1–S13, plus the fixture extensions those tests read. Wave 2 is Task 2 and Task 3 in parallel: the pure recipe/health/schema core, and the sign-off seed script. They share no files and neither calls the other. Wave 3 is Task 4 alone: `detect.ts` and `commit.ts` both change how an existing `workspace.yml` is read and written, so they stay one task. Wave 4 is Task 5 alone: the CLI renderer and the MCP descriptions sit on top of `detect()` / `commit()`. Wave 5 is Task 6 and Task 7 in parallel: the configure skill and `docs/setup.md` describe the finished surface and edit different files.
+
+### Task 1. Write failing S1–S13 tests and extend the workspace fixture
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 1
+**Depends on:** none
+**Files:** test/helpers/workspace-fixture.ts, test/helpers/workspace-fixture.test.ts, test/multirepo/recipe.test.ts, test/multirepo/health.test.ts, test/multirepo/schema.test.ts, test/multirepo/commit.test.ts, test/multirepo/detect.test.ts, test/cli/workspace.test.ts
+**Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13
+
+Do not add or edit any file under `src/`. Append tests to existing files; leave every existing assertion in those files as it is.
+
+Extend `makeWorkspaceFixture()` before `initAndCommit` on each service, and extend the `ServiceRecipe` descriptor plus `test/helpers/workspace-fixture.test.ts` so the new files are part of the planted contract. Keep `configured: ["api", "web"]` and `unconfigured: ["shared", "worker"]`. Keep the four service repos, `services/notes`, the billing remote, the dependency edges, and the port/collision branches. New files are committed inside the service repo's initial commit, so `git status --porcelain` stays empty.
+
+Plant these sources:
+
+- `services/api/docker-compose.yml` replaces the single-service file. Two services, in this order: `api` (`image: node:20`, port `"3000:3000"`, `healthcheck.test: ["CMD-SHELL", "true"]`) then `sidecar` (`image: busybox`, port `"4100:4100"`, `healthcheck.test: ["CMD", "false"]`).
+- `services/api/compose.yml` is a decoy that detection must ignore: one service `decoy`, port `"3999:3999"`, `healthcheck.test: ["CMD", "decoy-health"]`.
+- `services/api/package.json` `scripts` become `{ start: "node index.js", stop: "node scripts/stop.js" }`. Do not add `scripts/stop.js`; nothing executes it.
+- `services/api/.maestro/config.yml` stays the existing `CONFIG` text plus a final `services:` map `fixture-extra: 4200`. `CONFIG` has no `services` key today.
+- `services/web/package.json` `scripts` become `{ dev: "vite", start: "node server.js", stop: "node scripts/stop.js" }`. No `health` script (see the assumption above). Leave the Procfile as `web: npm start`.
+- `services/worker/Makefile`, with tab-indented recipes, targets exactly `start`, `stop`, and `health`, each recipe `@true`. Leave the Procfile as `worker: node worker.js`.
+- `services/shared` gains no recipe file. Its `package.json` stays name and version only.
+
+`api`'s expected proposal, which S1–S4, S12, and S13 assert against:
+
+- `start`: `docker compose -f docker-compose.yml up -d`
+- `stop`: `docker compose -f docker-compose.yml down`
+- `health`: `true` (first declared service that has a `CMD` / `CMD-SHELL` healthcheck; the marker is dropped; sidecar's `false` and the decoy's `decoy-health` are not selected)
+- `ports`: `[3000, 4100, 4200]`
+- `width`: `3` (compose service count 2, plus 1 for `package.json`; config width 0; `compose.yml` is not a second compose source)
+- `rssBytes`: `1610612736` (3 × 512 MiB)
+- `sources`: compose file `docker-compose.yml` fields `start`, `stop`, `health`, `ports`; `package.json` fields `[]` (its start and stop lose); config file `.maestro/config.yml` fields `ports`
+- `notes`: `[]`
+
+`web`: `start` `npm start` from `Procfile`; `stop` `npm run stop` from `package.json`; `health` absent; `ports` `[]`; `width` 2; `rssBytes` `1073741824`; notes `[]`. `worker`: `make start` / `make stop` / `make health`; `ports` `[]`; `width` 2; `rssBytes` `1073741824`; notes exactly `["Procfile also defines 'worker'; only Makefile's start target was used"]`; Procfile fields `[]`. `shared`: `detectStackRecipe` returns `undefined`.
+
+Write the tests against architecture's interfaces (`parseCompose`, `parseMakefile`, `parseProcfile`, `parsePackageJsonScripts`, `parseConfigPorts`, `mergeRecipeSources`, `detectStackRecipe`, `parsePortsInput`, `parsePositiveIntInput`, `stackRunning`, `StackRecipeSchema`, `servicePathOf`, `recipeOf`, plus the `proposedRecipe` / `confirmedRecipe` / plan `recipe` fields):
+
+- **`test/multirepo/recipe.test.ts`** — S1: each parser on the fixture returns the source above, and a missing file returns `undefined` (a temp dir with no recipe files; `shared` too). S2: `mergeRecipeSources` on hand-built sources gives start to compose, stop to makefile, health to procfile, and unions ports in ascending order, when every lower source also defined the earlier fields. A second temp service whose `package.json` has `health` (`npm run health`) and whose Procfile has only `web: npm start` proves package scripts can supply health. S3: on fixture `api`, `docker-compose.yml` wins over `compose.yml` (port 3999 and `decoy-health` absent; width's compose part is 2). A temp compose file whose first service has no healthcheck and whose second service has `test: ["CMD-SHELL", "second"]` yields health `second`. S4: fixture `api` width 3 / `rssBytes` 1610612736 even though `package.json` won no field; fixture `worker` width 2 even though the Procfile won no field; a temp dir with only a config ports source has width 1 and `rssBytes` `536870912`. S5: `shared` and a temp dir with no recipe files return `undefined`. A temp dir whose only source is `.maestro/config.yml` `services: { only: 4200 }` returns a proposal with `ports: [4200]`, `start` absent, width 1. S6: `parsePortsInput("8080, 9090")` returns `[8080, 9090]`; `parsePortsInput("8080, 70000")` returns `{ ok: false, error: "Invalid port 70000: ports must be whole numbers from 1 through 65535." }`; `0`, `65536`, and `8080.5` fail the same way, naming the bad value. `parsePositiveIntInput("two", "width")` returns `{ ok: false, error: "Invalid width “two”: enter a positive whole number." }` using the curly quotes U+201C and U+201D. `0`, `-1`, and `1.5` fail, and the `label` argument is the word inside the message (`parsePositiveIntInput("nope", "expected RSS")` names `expected RSS`). `"3"` returns `{ ok: true, value: 3 }`. A test-local draft `{ ports: [8080, 9090], width: 2, rssMiB: 1024 }` stays unchanged when ports fail, then accepts a later valid port list while `width` and `rssMiB` stay. S12: two `detectStackRecipe` calls on fixture `api` deep-equal. A temp compose healthcheck of `["CMD", "touch", "ran-health"]` leaves `ran-health` absent after detection. No test spawns Docker, make, or npm.
+- **`test/multirepo/health.test.ts`** — S11: a recipe with `health: "true"` and a fake exec that records its arguments returns `"running"` on `{ ok: true }` and `"not-running"` on `{ ok: false }`, and the fake was called once as `( "true", serviceDir )`. A recipe with `health` omitted returns `"unknown"` and the fake throws if called, so a call fails the test.
+- **`test/multirepo/schema.test.ts`** — S10: a YAML document `services: ["services/api", "services/web"]` parses with `WorkspaceConfigSchema`, `servicePathOf` returns each string, and `recipeOf` returns `undefined`. Also assert the object arm, because the union has to exist for the string arm to stay the legacy shape: `{ path: "services/api", recipe: { start: "npm start", ports: [3000], width: 1, rss_bytes: 536870912 } }` round-trips, `servicePathOf` returns `services/api`, and `recipeOf` returns that recipe.
+- **`test/multirepo/commit.test.ts`** — S7: `commit()` a plan whose `services/api` entry is `include: true` and carries a `recipe` of `{ start: "npm start", stop: "npm run stop", health: "true", ports: [3000, 4200], width: 2, rss_bytes: 1073741824 }`, with `services/web` included and no `recipe`. Parsed `workspace.yml` has an object for `api` with those fields (`rss_bytes`, not `rssBytes`) and a plain string `services/web`. `WorkspaceConfigSchema.parse` accepts the file. A second case passes `width: 0` inside `recipe` and asserts `commit()` throws and does not create `.maestro/workspace.yml`. Use the file's existing `env()` helper. S8: commit `api` with a recipe, then commit again with `include: true` and no `recipe`; the parsed entry is the string `services/api`. A first commit of `web` with no `recipe` is already that plain string. `worker` included with a `recipe` stays out of `services` because it has no `.maestro/config.yml`, matching today's include-and-configured filter.
+- **`test/multirepo/detect.test.ts`** — S9: write `.maestro/workspace.yml` with an object entry for `services/api` whose `recipe.start` is `keep-me` and whose other recipe fields are valid, plus string entries for the other services. Append a new port to `api/docker-compose.yml`. `detect()` leaves the file's bytes unchanged, sets `confirmedRecipe.start` to `keep-me` on `services/api`, and sets `proposedRecipe` to a different proposal that includes the new port. A second document mixes a valid string `services/web` with an object `services/api` whose `recipe.width` is `0`. `detect()` does not throw, `services/web` still appears in `diff.unchanged`, and `services/api` has no `confirmedRecipe`.
+- **`test/cli/workspace.test.ts`** — S13: `maestro workspace detect` plain output contains, under the existing service lines, `recipe proposed: start, stop, health; ports 3000, 4100, 4200; width 3; RSS 1536 MiB` for `api`; `start, stop and health from docker-compose.yml`; `ports from docker-compose.yml, .maestro/config.yml`; `recipe proposed: start, stop; no ports; width 2; RSS 1024 MiB` for `web`; `start from Procfile`; `stop from package.json`; the worker proposed line with `make` provenance and the Procfile note; and `recipe: none (no supported source found)` for `shared`. `--json` parses to `proposedRecipe` objects with `rssBytes` in bytes (1536 MiB as `1610612736` for `api`) and `sources` / `notes`. After the S9-style confirmed `workspace.yml`, plain output for `api` contains `recipe: already confirmed in workspace.yml`, JSON includes `confirmedRecipe.start === "keep-me"` and a differing `proposedRecipe`, and the process exits 0 without reading stdin. Child recipe lines must not contain `services/api` (or the other service paths); `lineFor` in the existing S17 test must keep matching the service line.
+
+Run `npm run test:file -- test/helpers/workspace-fixture.test.ts test/multirepo/recipe.test.ts test/multirepo/health.test.ts test/multirepo/schema.test.ts test/multirepo/commit.test.ts test/multirepo/detect.test.ts test/cli/workspace.test.ts` and read it. Expected green: `workspace-fixture.test.ts`, and every pre-existing test in `commit.test.ts`, `detect.test.ts`, and `workspace.test.ts`. Expected red: `recipe.test.ts` and `health.test.ts` fail to load (`ERR_MODULE_NOT_FOUND`); `schema.test.ts` fails to load on the missing `servicePathOf` export; the new S7, S8, S9, and S13 tests fail on assertions. Do not run `npm run typecheck` to green in this task; the new imports are supposed to be unresolved. Do not write any file outside the eight listed above.
+
+### Task 2. Recipe core, health predicate, and the workspace schema union
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 2
+**Depends on:** Task 1
+**Files:** src/multirepo/recipe.ts, src/multirepo/health.ts, src/multirepo/schema.ts, src/multirepo/types.ts
+**Covers:** S1, S2, S3, S4, S5, S6, S10, S11, S12
+
+Implement architecture's parse, merge, validation, and `stackRunning` decisions. `src/multirepo/types.ts` uses `import type` for `StackRecipeProposal` (from `./recipe.ts`) and `StackRecipe` (from `./schema.ts`) so those links erase and do not cycle at runtime. `recipe.ts` does not import `schema.ts` or `types.ts`.
+
+- `RecipeSource` is `{ kind, file, start?, stop?, health?, ports?, width }` with `file` relative to the service directory. `width` is the compose service count, `1` for Makefile / Procfile / package.json, and `0` for config.
+- Precedence for `start` / `stop` / `health` is compose, makefile, procfile, package-json, config. The first source that defines a field keeps it. `ports` unions, dedupes, and sorts ascending across every source. `sources` lists every contributing source in that precedence order. `fields` lists only the fields that source won, or `[]` when it contributed and lost every command. `notes` collects Procfile leftovers and the Makefile-superseded sentence from Task 1.
+- `parseCompose` reads `docker-compose.yml` when it exists, otherwise `compose.yml`. `start` / `stop` use `docker compose -f <that filename> up -d` and `down`. Host ports come from each `ports:` entry: `"3000:3000"` contributes `3000`; `"127.0.0.1:3000:3000"` contributes `3000`; an entry that is not a host port is skipped. Health is the first service, in file order, whose `healthcheck.test` is a `["CMD", ...]` or `["CMD-SHELL", ...]` array, joined after dropping the marker. Any other `healthcheck.test` shape leaves that service's health unset. A YAML or shape failure returns `undefined`.
+- `parseMakefile` maps exact targets `start`, `stop`, `health`, and `healthcheck`. `healthcheck` fills `health` only when `health` is absent, and the command is `make healthcheck`. Other targets are `make <target>`. No `start` / `stop` / `health` / `healthcheck` target returns `undefined`.
+- `parseProcfile` returns `{ source, notes }`. A name `stop`, `health`, or `healthcheck` (case-insensitive) fills that field and is not a start candidate. The first remaining line in file order is `start` (the command after the first colon). Each other remaining line adds `Procfile also defines '<name>'; only '<chosen>' was used as start.` When a higher-precedence source later takes `start`, `mergeRecipeSources` adds `Procfile also defines '<name>'; only Makefile's start target was used` for the Procfile start candidate and for those extra names. Width stays 1 either way.
+- `parsePackageJsonScripts` maps exact `start`, `stop`, `health`, and `healthcheck`. `start` renders as `npm start`. Any other name renders as `npm run <name>`. `healthcheck` fills `health` only when `health` is absent. No mapped script returns `undefined`.
+- `parseConfigPorts` reads `.maestro/config.yml` defensively and collects numeric `services:` values in 1–65535. It sets no command fields and `width: 0`.
+- `mergeRecipeSources` returns `undefined` when `sources` is empty. A ports-only source still returns a proposal with `start` absent and width at least 1. `detectStackRecipe` runs the parsers in precedence order and merges them.
+- `parsePortsInput` and `parsePositiveIntInput` return the result objects from Task 1, including the curly-quote width/RSS message. They do not throw.
+- `stackRunning` returns `"unknown"` when `recipe.health` is absent, without calling `exec`. Otherwise it calls `exec(recipe.health, serviceDir)` once and maps `ok: true` to `"running"` and `ok: false` to `"not-running"`.
+- `StackRecipeSchema` is `{ start: z.string(), stop?: string, health?: string, ports: z.array(port).default([]), width: positive int, rss_bytes: positive int }` with `port` an integer 1–65535. `WorkspaceConfigSchema.services` becomes `z.array(z.union([z.string(), z.object({ path: servicePathSchema, recipe: StackRecipeSchema })]))`. Export `servicePathOf` and `recipeOf`. `recipeOf` uses `safeParse` and returns `undefined` when the recipe fails. `WorkspacePlanSchema` service entries gain `recipe: StackRecipeSchema.optional()`. `DetectedService` gains optional `proposedRecipe` and `confirmedRecipe`. `WorkspacePlan.services` entries gain optional `recipe?: StackRecipe` (`rss_bytes`).
+
+Run `npm run test:file -- test/multirepo/recipe.test.ts test/multirepo/health.test.ts test/multirepo/schema.test.ts` and `npm run typecheck`. S1–S6, S10, S11, and S12 go green. Do not edit those tests. S7–S9 and S13 stay red. Existing `commit.test.ts` / `detect.test.ts` tests stay green: a string `services` list still parses, and the new plan field is optional.
+
+### Task 3. Idempotent sign-off workspace setup
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 2
+**Depends on:** Task 1
+**Files:** scripts/seed-f11-recipe-signoff.ts, test/scripts/seed-f11-recipe-signoff.test.ts
+**Covers:** none
+
+Follow `scripts/seed-workspace-signoff.ts`. Export `seed(destination: string): { workspace: string; cloneUrl: string }`. Remove and rebuild `destination` only when it is absent, empty, or already contains this script's marker file `.seeded-by-seed-f11-recipe-signoff`. A non-empty destination without that marker throws and is left in place. Call `makeWorkspaceFixture()`, copy `fixture.root` with `fs.cpSync(..., { recursive: true })`, write the marker, and return paths rewritten under `destination`. Do not append another sidecar, stop script, `services:` block, or Makefile. Task 1's fixture already contains them; copying it once is the whole setup. No accounts, no `.maestro/signoff/*.local.json`, no ports, no processes.
+
+The CLI guard (`process.argv[1] === fileURLToPath(import.meta.url)`) calls `seed(resolve(".maestro/runs/f11-recipe-signoff"))` and prints JSON `{ workspace, cloneUrl }`. `workspace` ends in `acme-workspace`. `.maestro/runs/` is gitignored, so a direct run does not create a commit. `tsconfig.json` includes `src/**` only; this script is checked by its test, not by `npm run typecheck`.
+
+Write `test/scripts/seed-f11-recipe-signoff.test.ts` first, in this task. Point `seed` at a `tempDir()` destination, never at `.maestro/runs/f11-recipe-signoff`. Assert both calls return existing `workspace` and `cloneUrl` paths; the copy contains `services/api`, `services/web`, `services/shared`, `services/worker`, `services/notes`, and `remotes/billing.git`; `api/docker-compose.yml` contains `sidecar` and a healthcheck; `api/compose.yml` contains `3999`; `api/package.json` has `scripts.stop`; `api/.maestro/config.yml` contains `fixture-extra`; `worker/Makefile` contains `start`, `stop`, and `health`; `web/package.json` has `scripts.stop` and no `health` script. A second call's directory listing matches the first (skip `.git` internals the way `test/scripts/seed-workspace-signoff.test.ts` does). A non-empty unmarked directory is refused and its file survives. An empty directory is accepted.
+
+Run `npm run test:file -- test/scripts/seed-f11-recipe-signoff.test.ts`. It goes green in this task. Do not edit `qa-plan.md` or Task 1's tests. The commit message notes that sign-off runs `node scripts/seed-f11-recipe-signoff.ts` from the repo root, in place of qa-plan's inline snippet.
+
+### Task 4. Carry and commit confirmed recipes
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 3
+**Depends on:** Task 2
+**Files:** src/multirepo/detect.ts, src/multirepo/commit.ts
+**Covers:** S7, S8, S9
+
+`detect()` calls `detectStackRecipe(join(workspaceRoot, service.path))` for every detected service and sets `proposedRecipe` when the result is defined. It does not write either file.
+
+`readExistingConfig()` keeps today's fields and adds `confirmedRecipes: Record<string, StackRecipe>`. Parse `services` entry by entry. A string stays a path. An object that `safeParse`s contributes `servicePathOf` and, when `recipeOf` returns a recipe, `confirmedRecipes[path]`. An entry that fails the union is skipped. Dedupe paths, first occurrence wins, as today. A document whose `services` value is not an array still returns `undefined`. `docs_home`, `stack_idle_timeout`, and `controller_cap` stay as they are. `detect()` copies `confirmedRecipes[path]` onto that service's `confirmedRecipe` and does not recompute it from the fresh scan. One bad recipe does not drop the sibling string paths or fail `detect()`.
+
+`commit()` still starts with `WorkspacePlanSchema.parse(plan)`, so a recipe with `width: 0` or a port outside 1–65535 throws before any write. When building `services`, keep the current `include && configured` filter and its order. An entry in that set with `recipe` is written as `{ path, recipe }` (`rss_bytes` already). An entry in that set without `recipe` is written as the path string, including when an earlier `workspace.yml` had an object for that path. An unconfigured or excluded entry is still omitted, and a plan `recipe` on it is ignored. Do not call `detectStackRecipe` from `commit()`.
+
+Run `npm run test:file -- test/multirepo/commit.test.ts test/multirepo/detect.test.ts test/multirepo/link.test.ts test/mcp/workspace.test.ts` and `npm run typecheck`. S7, S8, and S9 go green. Pre-existing tests in those files stay green. Do not edit the tests.
+
+### Task 5. CLI detect report and MCP descriptions
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 4
+**Depends on:** Task 4
+**Files:** src/cli/main.ts, src/mcp/tools.ts
+**Covers:** S13
+
+No new subcommand and no `src/cli/args.ts` change. `maestro workspace commit --plan` already parses `WorkspacePlanSchema`, so a `recipe` field is accepted once Task 2 extends the schema.
+
+In `renderWorkspaceDetect`, keep every existing section (service lines, skipped, order, cycle, order conflicts, docs home) so S17 stays green. Under each service line, append recipe lines that do not themselves contain `services/<name>`:
+
+- `proposedRecipe` and no `confirmedRecipe`: `recipe proposed: <present command names in start, stop, health order>; ports <n, n>|no ports; width <n>; RSS <rssBytes / (1024 * 1024)> MiB`, then one provenance line per file grouping the fields that file won (`start, stop and health from docker-compose.yml`, `stop and health from package.json`, `start from Procfile`, `ports from docker-compose.yml, .maestro/config.yml` when ports come from more than one file), then `note: <text>` for each note.
+- `confirmedRecipe`: `recipe: already confirmed in workspace.yml`. JSON still carries both `confirmedRecipe` and `proposedRecipe`.
+- neither: `recipe: none (no supported source found)`.
+
+`--json` stays `JSON.stringify` of `DetectResult` (`rssBytes` in bytes). Add a trailing plain-text reminder that nothing was written, that `/maestro:configure` reviews recipes, and that `--json` includes `proposedRecipe.sources` and `notes`.
+
+In `src/mcp/tools.ts`, register no new tool. Extend the `workspace_detect` description to say each service may include `proposedRecipe` and `confirmedRecipe`. Extend the `workspace_commit` description to say an included, configured plan entry may carry `recipe`, stored on that `workspace.yml` entry. Input schemas stay `WorkspacePlanSchema` and the existing detect args.
+
+Run `npm run test:file -- test/cli/workspace.test.ts test/mcp/workspace.test.ts` and `npm run typecheck`. S13 goes green, and S17 stays green. Do not edit the tests.
+
+### Task 6. Configure skill: stack recipe step
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 5
+**Depends on:** Task 5
+**Files:** plugin/skills/configure/SKILL.md
+**Covers:** none
+
+This is plugin prose, owned by `dev`. In `## Workspace`, insert step 5, **Stack recipe**, after step 4 (Unconfigured services) and renumber Add services to 6 and Commit to 7. Recipe confirmation runs only for services that are `include: true` and `configured` after step 4. The detect summary in step 1 also prints each service's proposal or confirmed recipe (`mockups/01-detect-summary.txt`) before any question, including unconfigured services, so a reviewer can see `worker` before deciding whether to configure it.
+
+Step 5, per included configured service:
+
+- `confirmedRecipe`: show it as already confirmed, note that a differing `proposedRecipe` is kept unless the user edits (`mockups/07-redetect-confirmed.txt`), and ask **keep already-confirmed recipe** (recommended), **edit recipe**, **skip recipe**. Keep copies `confirmedRecipe` onto the plan unchanged. Skip omits `recipe`.
+- `proposedRecipe` with `health`: show every field, its file provenance, width, RSS in MiB, and notes (`mockups/02-service-confirm.txt`). Ask **confirm this recipe** (recommended), **edit recipe**, **skip recipe**. Confirm renames `rssBytes` to `rss_bytes` and stores `StackRecipe`.
+- `proposedRecipe` without `health`: the same fields, plus the warning that without a health check F12 cannot report the stack as running (`mockups/06-missing-health.txt`). Ask **edit recipe** (recommended), **confirm without health check**, **skip recipe**. Against Task 1's fixture this branch is `web`.
+- no proposal: say no supported source was found (`mockups/05-no-proposal.txt`) and ask nothing. `shared` is this case.
+
+Edit (`mockups/03-edit-recipe-validation.txt`) asks `start`, `stop`, `health`, `ports`, `width`, and expected RSS in MiB, one field at a time, offering the current value. Validate ports with `parsePortsInput` and width / RSS with `parsePositiveIntInput`, and show the returned `error` verbatim. RSS is converted with `value * 1024 * 1024` only after `{ ok: true }`. On failure, keep every other field already entered and re-ask only the failed field. An empty `start` is rejected and re-asked; skip stays available. After the fields validate, ask **confirm edited recipe** (recommended), **keep editing**, or **skip recipe**.
+
+Step 7 records `recipe` only for a confirmed or kept entry. The success summary names services whose recipes were written and services left without a recipe (`mockups/08-commit-success.txt`, `mockups/04-skip-plain-entry.txt`). State that confirming a recipe starts nothing. `workspace_commit` remains the one commit exception already documented in this section.
+
+No new test file. S14–S16 exercise this section against `node scripts/seed-f11-recipe-signoff.ts`. Run `npm run typecheck` only.
+
+### Task 7. Docs: stack recipes in the workspace section
+
+**Role:** tech-writer
+**Tier:** pool
+**Wave:** 5
+**Depends on:** Task 5
+**Files:** docs/setup.md
+**Covers:** none
+
+Extend `### Multi-service workspaces` in `docs/setup.md`. Document that `services` entries are either a path string or `{ path, recipe }`; a string means the service is included and has no confirmed recipe. Document `recipe` fields `start`, optional `stop`, optional `health`, `ports`, `width`, and `rss_bytes` (bytes). Detection proposes start, stop, health, ports, and width/RSS from compose, Makefile, Procfile, `package.json` scripts, and `.maestro/config.yml` `services:` ports; `/maestro:configure` confirms, edits, or skips each included configured service before commit. `maestro workspace detect` prints the proposal in MiB and `--json` returns `rssBytes` in bytes, including `proposedRecipe` and `confirmedRecipe`. A confirmed recipe is carried over on re-detect until the user edits or skips it. Something later treats the stack as running only when the health command succeeds; a recipe with no health command is not reported running. Place the prose in the existing workspace section, next to the current `services` / `docs_home` / `stack_idle_timeout` / `controller_cap` list and the commit paragraph. This role writes only under `docs/**`. Do not edit `src/`, `test/`, or `plugin/`.
+
+Run `npm run typecheck` only.
