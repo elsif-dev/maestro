@@ -1,6 +1,6 @@
 # Plan: Workspace-wide state store
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 Workspace-wide state store (#487)
 **PRD:** .maestro/docs/prd/2026-12-16-multi-service-projects.md@10796ba
 **Architecture:** .maestro/docs/features/multi-service-projects/F2-workspace-wide-state-store/architecture.md@4ed1533
