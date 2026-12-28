@@ -143,6 +143,30 @@ test("worktree round-trips as JSON and casRun compares its serialized value", ()
   assert.deepEqual(s.getRun("r1")!.worktree, finishing);
 });
 
+test("S12 openDatabase preserves openStore behavior", async () => {
+  const { openDatabase } = await import("../../src/store/sqlite.ts");
+  assert.equal(typeof openDatabase, "function", "sqlite.ts must export openDatabase");
+  const defaultPath = tmpDb();
+  const defaultDb = openDatabase(defaultPath);
+  try {
+    assert.ok(defaultDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'").get());
+  } finally { defaultDb.close(); }
+
+  const service = openStore(tmpDb());
+  try {
+    const r = run("open-database-round-trip");
+    service.insertRun(r);
+    assert.equal(service.listRuns({}).length, 1);
+    assert.equal(service.listRuns({})[0]?.id, r.id);
+  } finally { service.close(); }
+
+  const override = openDatabase(tmpDb(), { migrations: [{ id: "ws-test-only", sql: "CREATE TABLE ws_only (id INTEGER PRIMARY KEY)" }] });
+  try {
+    assert.ok(override.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ws_only'").get());
+    assert.equal(override.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'").get(), undefined);
+  } finally { override.close(); }
+});
+
 test("previous schema migrates a run with no worktree", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);

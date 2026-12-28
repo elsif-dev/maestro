@@ -378,19 +378,33 @@ export interface OpenOptions {
   openDeadlineMs?: number;
 }
 
-export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
+export interface OpenDatabaseOptions {
+  openDeadlineMs?: number;
+  migrations?: Migration[];
+}
+
+function openDatabaseWithMigrationInfo(dbPath: string, opts: OpenDatabaseOptions = {}): { db: DatabaseSync; unknownMigrations: string[] } {
   const db = new DatabaseSync(dbPath);
   const deadline = Date.now() + (opts.openDeadlineMs ?? OPEN_DEADLINE_MS);
   let unknownMigrations: string[] = [];
   try {
     retryBusy(db, () => db.exec("PRAGMA journal_mode = WAL"), deadline);
     retryBusy(db, () => db.exec("PRAGMA synchronous = NORMAL"), deadline);
-    retryBusy(db, () => { unknownMigrations = migrate(db); }, deadline);
+    retryBusy(db, () => { unknownMigrations = migrate(db, opts.migrations ?? migrations); }, deadline);
   } catch (e) {
     db.close();
     throw e;
   }
   db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  return { db, unknownMigrations };
+}
+
+export function openDatabase(dbPath: string, opts: OpenDatabaseOptions = {}): DatabaseSync {
+  return openDatabaseWithMigrationInfo(dbPath, opts).db;
+}
+
+export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
+  const { db, unknownMigrations } = openDatabaseWithMigrationInfo(dbPath, opts);
 
   let depth = 0;
   const tx = <T>(fn: () => T): T => {

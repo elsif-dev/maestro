@@ -149,9 +149,9 @@ docs_home: docs/
 controller_cap: 5
 ```
 
-`maestro workspace commit --plan FILE` validates the workspace shape and docs home, writes `.maestro/workspace.yml`, and commits `workspace.yml` (and the workspace `.gitignore` when it changed) on the workspace repo's current branch. For each included service that is configured on disk (`.maestro/config.yml` exists), it writes `.maestro/workspace.link` containing one line: the workspace main checkout's absolute path. It also adds `.maestro/workspace.link` to that service's own `.gitignore` when missing, but it does not commit inside the service repo; the service owner commits that `.gitignore` change. Excluded or removed services do not get a link file, and a stale link is removed when a service is no longer confirmed.
+`maestro workspace commit --plan FILE` validates the workspace shape and docs home, writes `.maestro/workspace.yml`, and commits `workspace.yml` (and the workspace `.gitignore` when it changed) on the workspace repo's current branch. It also creates the workspace-wide state store at `<workspace>/.maestro/maestro.db` and commits a `.maestro/maestro.db*` ignore line in the workspace `.gitignore`. This store is separate from each service repo's own Maestro store. For each included service that is configured on disk (`.maestro/config.yml` exists), commit writes `.maestro/workspace.link` containing one line: the workspace main checkout's absolute path; linked services use that link to reach the workspace store. It also adds `.maestro/workspace.link` to that service's own `.gitignore` when missing, but it does not commit inside the service repo; the service owner commits that `.gitignore` change. Excluded or removed services do not get a link file, and a stale link is removed when a service is no longer confirmed.
 
-A repo without a `.maestro/workspace.link` file behaves exactly as before. Later multi-service features build on this layout.
+A repo without a `.maestro/workspace.link` file is unaffected and does not use the workspace store.
 
 CLI:
 

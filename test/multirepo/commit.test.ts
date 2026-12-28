@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
@@ -10,6 +11,66 @@ import { makeWorkspaceFixture } from "../helpers/workspace-fixture.ts";
 import type { WorkspacePlan } from "../../src/multirepo/types.ts";
 import { commit, validateDocsHome } from "../../src/multirepo/commit.ts";
 import { WorkspaceConfigSchema } from "../../src/multirepo/schema.ts";
+import { detect } from "../../src/multirepo/detect.ts";
+import { migrations } from "../../src/store/migrations.ts";
+
+const workspaceTableNames = ["admission_queue", "ports", "projects", "schema_migrations", "stacks", "workspace_task_cursors", "workspace_task_deps", "workspace_task_events", "workspace_task_trees", "workspace_tasks"];
+
+function workspacePlan(fixture: ReturnType<typeof makeWorkspaceFixture>): WorkspacePlan {
+  return { services: [{ path: "services/api", include: true }, { path: "services/web", include: true }], docsHome: join(fixture.workspace, "docs") };
+}
+
+test("S1 workspace DB is created after workspace commit", () => {
+  const fixture = makeWorkspaceFixture();
+  commit(fixture.workspace, workspacePlan(fixture), env(fixture.root));
+  const path = join(fixture.workspace, ".maestro", "maestro.db");
+  assert.equal(existsSync(path), true);
+  const db = new DatabaseSync(path);
+  try {
+    const ids = (db.prepare("SELECT id FROM schema_migrations").all() as Array<{ id: string }>).map((row) => row.id);
+    assert.ok(ids.includes("ws-2026-12-16-initial"));
+    assert.equal(ids.some((id) => migrations.some((migration) => migration.id === id)), false);
+    const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((row) => row.name).sort();
+    assert.deepEqual(names, workspaceTableNames);
+  } finally { db.close(); }
+});
+
+test("S2 failed commit leaves no workspace DB", () => {
+  const fixture = makeWorkspaceFixture();
+  writeFileSync(join(fixture.workspace, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.throws(() => commit(fixture.workspace, workspacePlan(fixture), env(fixture.root)));
+  for (const suffix of ["", "-wal", "-shm"]) assert.equal(existsSync(join(fixture.workspace, ".maestro", `maestro.db${suffix}`)), false);
+});
+
+test("S3 DB ignore committed and workspace tree clean", () => {
+  const fixture = makeWorkspaceFixture();
+  const result = commit(fixture.workspace, workspacePlan(fixture), env(fixture.root));
+  assert.ok(fixture.git(fixture.workspace, "show", "HEAD:.gitignore").split(/\r?\n/).includes(".maestro/maestro.db*"));
+  assert.equal(fixture.git(fixture.workspace, "status", "--porcelain"), "");
+  const serviceIgnore = result.gitignoreChanges.find((change) => change.line === "services/");
+  assert.ok(serviceIgnore);
+  assert.ok(result.gitignoreChanges.some((change) => change.line === ".maestro/maestro.db*" && change.repo === serviceIgnore!.repo && change.added));
+});
+
+test("S4 repeated commit and re-detect preserve workspace DB", () => {
+  const fixture = makeWorkspaceFixture();
+  const plan = workspacePlan(fixture);
+  commit(fixture.workspace, plan, env(fixture.root));
+  const path = join(fixture.workspace, ".maestro", "maestro.db");
+  const head = fixture.git(fixture.workspace, "rev-parse", "HEAD");
+  assert.equal(existsSync(path), true, "the first commit must create the workspace DB");
+  const inode = statSync(path).ino;
+  const result = commit(fixture.workspace, plan, env(fixture.root));
+  assert.equal(fixture.git(fixture.workspace, "rev-parse", "HEAD"), head);
+  assert.equal(statSync(path).ino, inode);
+  assert.ok(result.gitignoreChanges.some((change) => change.line === ".maestro/maestro.db*" && !change.added));
+  const detected = detect(fixture.workspace);
+  assert.ok(detected.services.some((service) => service.path === "services/api"));
+  assert.ok(detected.services.some((service) => service.path === "services/web"));
+  assert.equal(detected.diff?.removed.includes("services/api") ?? false, false);
+  assert.equal(detected.diff?.removed.includes("services/web") ?? false, false);
+  assert.equal(existsSync(path), true);
+});
 
 function env(home: string): Record<string, string> {
   return { PATH: process.env.PATH ?? "", HOME: home, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
