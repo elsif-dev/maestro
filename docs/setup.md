@@ -133,7 +133,7 @@ The docs home must be inside a git checkout. The default is `docs/` in the works
 
 `.maestro/workspace.yml` fields:
 
-- `services`: service paths relative to the workspace main checkout, in the confirmed order.
+- `services`: service paths relative to the workspace main checkout, in the confirmed order. Entries may be path strings or `{ path, recipe }` objects; a path string means the service is included without a confirmed recipe. A recipe requires `start` (a non-blank command), `width`, and `rss_bytes`. `stop`, `health`, and `ports` are optional (`ports` defaults to an empty list). `rss_bytes` is stored in bytes; the detect report shows RSS in MiB.
 - `docs_home`: the docs home path. It is stored relative to the workspace main checkout when it is inside that checkout (for example `docs/`), or absolute otherwise.
 - `stack_idle_timeout`: optional positive integer, carried over on re-detect when already present.
 - `controller_cap`: positive integer, default `5`, carried over on re-detect when already present.
@@ -148,6 +148,29 @@ services:
 docs_home: docs/
 controller_cap: 5
 ```
+
+Recipes can be mixed with plain path entries:
+
+```yaml
+services:
+  - path: services/api
+    recipe:
+      start: docker compose -f docker-compose.yml up -d
+      stop: docker compose -f docker-compose.yml down
+      health: "true"
+      ports: [3000, 4100, 4200]
+      width: 3
+      rss_bytes: 1610612736
+  - services/web
+docs_home: docs/
+controller_cap: 5
+```
+
+Detection proposes commands and ports from Compose, Makefile, Procfile, `package.json` scripts, and `.maestro/config.yml` `services:` ports. For commands, sources win in that order; ports are combined from every source. If both Compose filenames exist, `docker-compose.yml` is used. Width and RSS are estimates to review: RSS is estimated at 512 MiB per unit of width.
+
+`/maestro:configure` reviews each included service that is configured on disk and lets you confirm, edit, or skip its recipe. Skipping an already-confirmed recipe removes it from `workspace.yml`. A proposal without `start` is marked incomplete and cannot be saved until a start command is entered. Detection and confirmation do not start anything or run the health command. `maestro workspace detect` prints proposals; `--json` includes their sources and notes.
+
+On re-detect, a confirmed recipe carries over until you edit or skip it. If a hand-edited `workspace.yml` has an invalid recipe, that recipe alone is ignored. A stack without a health command cannot be reported as running. Recipes are not used to start stacks yet.
 
 `maestro workspace commit --plan FILE` validates the workspace shape and docs home, writes `.maestro/workspace.yml`, and commits `workspace.yml` (and the workspace `.gitignore` when it changed) on the workspace repo's current branch. It also creates the workspace-wide state store at `<workspace>/.maestro/maestro.db` and commits a `.maestro/maestro.db*` ignore line in the workspace `.gitignore`. This store is separate from each service repo's own Maestro store. For each included service that is configured on disk (`.maestro/config.yml` exists), commit writes `.maestro/workspace.link` containing one line: the workspace main checkout's absolute path; linked services use that link to reach the workspace store. It also adds `.maestro/workspace.link` to that service's own `.gitignore` when missing, but it does not commit inside the service repo; the service owner commits that `.gitignore` change. Excluded or removed services do not get a link file, and a stale link is removed when a service is no longer confirmed.
 
