@@ -206,7 +206,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   const resolveWorkspaceCwd = (requested: string | undefined): string => resolve(cwd, requested ?? cwd);
 
   server.registerTool("workspace_detect", {
-    description: "Detect services under a multi-service workspace's services/ directory, infer dependency order, and diff against any existing .maestro/workspace.yml.",
+    description: "Detect services under a multi-service workspace's services/ directory, infer dependency order, and diff against any existing .maestro/workspace.yml. Each service may include proposedRecipe and confirmedRecipe fields.",
     inputSchema: z.object({ cwd: z.string().optional() }).strict(),
   }, (a) => guarded(() => detect(resolveWorkspaceCwd(a.cwd))));
 
@@ -221,7 +221,7 @@ export function createServer(getCtx: (cwd?: string) => Ctx, cwd = process.cwd(),
   }, (a) => guarded(() => { const resolvedCwd = resolveWorkspaceCwd(a.cwd); return validateDocsHome(resolve(resolvedCwd, a.path), resolvedCwd); }));
 
   server.registerTool("workspace_commit", {
-    description: "Commit a confirmed workspace plan: write and commit .maestro/workspace.yml, and link each included, configured service.",
+    description: "Commit a confirmed workspace plan: write and commit .maestro/workspace.yml, and link each included, configured service. An included, configured plan entry may carry recipe: { start, stop?, health?, ports, width, rss_bytes }. When adapting proposedRecipe, rename rssBytes (bytes) to rss_bytes; sources and notes are not stored.",
     inputSchema: z.object({ cwd: z.string().optional(), plan: WorkspacePlanSchema }).strict(),
   }, (a) => guarded(() => commit(resolveWorkspaceCwd(a.cwd), a.plan, workspaceEnv())));
 

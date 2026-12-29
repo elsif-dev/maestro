@@ -149,9 +149,34 @@ const TASKS = 5;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
+function joinWords(values: string[]): string {
+  if (values.length < 2) return values[0] ?? "";
+  return `${values.slice(0, -1).join(", ")} and ${values.at(-1)}`;
+}
+
 function renderWorkspaceDetect(cwd: string, result: ReturnType<typeof detect>): string {
   const lines: string[] = ["services:"];
-  for (const service of result.services) lines.push(`  ${service.path}  ${service.configured ? "configured" : "unconfigured"}`);
+  for (const service of result.services) {
+    lines.push(`  ${service.path}  ${service.configured ? "configured" : "unconfigured"}`);
+    if (service.confirmedRecipe) {
+      lines.push("    recipe: already confirmed in workspace.yml");
+    } else if (service.proposedRecipe) {
+      const recipe = service.proposedRecipe;
+      const commands = ["start", "stop", "health"].filter((field) => recipe[field as "start" | "stop" | "health"] !== undefined);
+      const incomplete = recipe.start === undefined ? " (incomplete: no start)" : "";
+      const commandText = commands.length ? `: ${commands.join(", ")}` : "";
+      const ports = recipe.ports.length ? `ports ${recipe.ports.join(", ")}` : "no ports";
+      lines.push(`    recipe proposed${incomplete}${commandText}; ${ports}; width ${recipe.width}; RSS ${recipe.rssBytes / (1024 * 1024)} MiB`);
+      for (const source of recipe.sources) {
+        if (source.fields.length === 0) continue;
+        const fields = ["start", "stop", "health", "ports"].filter((field) => source.fields.includes(field as typeof source.fields[number]));
+        lines.push(`      ${joinWords(fields)} from ${source.file}`);
+      }
+      for (const note of recipe.notes) lines.push(`      note: ${note}`);
+    } else {
+      lines.push("    recipe: none (no supported source found)");
+    }
+  }
   lines.push("");
   lines.push("skipped (not a git repository):");
   for (const path of result.skipped) lines.push(`  ${path}`);
@@ -175,6 +200,9 @@ function renderWorkspaceDetect(cwd: string, result: ReturnType<typeof detect>): 
   lines.push("");
   const docsHomeRel = relative(cwd, result.docsHome) || ".";
   lines.push(`docs_home: ${docsHomeRel}/`);
+  lines.push("");
+  lines.push("Nothing was written. Use /maestro:configure to review and confirm recipes.");
+  lines.push("Use --json for the DetectResult fields, including proposedRecipe.sources and notes.");
   return lines.join("\n") + "\n";
 }
 
