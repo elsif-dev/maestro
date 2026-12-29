@@ -18,6 +18,6 @@
 | S11 | `stackRunning` returns running only when a configured health command's fake exec succeeds; fake failure is not running, and missing health returns unknown without invoking exec. | automated | n | Pass |  |  |
 | S12 | A compose/Procfile fixture detects the same proposal on repeated runs without invoking Docker, make, npm scripts, Procfile commands or starting a process/container. | automated | n | Pass |  |  |
 | S13 | `maestro workspace detect` plain and JSON output reports proposed recipe fields, provenance, notes and carried-over status without prompting. | automated | n | Pass |  |  |
-| S14 | The configure flow displays the proposal and provenance, then lets the owner confirm or edit it; invalid input identifies the field and retries only that field while retaining other edits. | manual | y | Unverified |  |  |
-| S15 | The configure flow warns that a recipe without health cannot be reported running, allows continuing/editing, and states that skipping leaves the service included with a plain path entry. | manual | y | Unverified |  |  |
-| S16 | Re-running configure shows an already-confirmed recipe and keeping it preserves it; the success summary distinguishes written recipes from services without recipes. | manual | y | Unverified |  |  |
+| S14 | The configure flow displays the proposal and provenance, then lets the owner confirm or edit it; invalid input identifies the field and retries only that field while retaining other edits. | manual | y | Unverified | Works |  |
+| S15 | The configure flow warns that a recipe without health cannot be reported running, allows continuing/editing, and states that skipping leaves the service included with a plain path entry. | manual | y | Unverified | Works |  |
+| S16 | Re-running configure shows an already-confirmed recipe and keeping it preserves it; the success summary distinguishes written recipes from services without recipes. | manual | y | Unverified | Works |  |
