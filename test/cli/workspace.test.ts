@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
+import { stringify } from "yaml";
 import { main } from "../../src/cli/main.ts";
 import { fakeServeHost } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -232,4 +233,73 @@ test("workspace commit --plan FILE: prints a warnings line when a removed link f
   assert.equal(excluded.code, 0, excluded.stderr);
 
   assert.match(excluded.stdout, /warnings:.*services\/api.*tracked in git.*git rm --cached/s);
+});
+
+test("S13 plain and JSON detect report proposals, provenance, notes and absence without prompting", async () => {
+  const fixture = makeWorkspaceFixture();
+  const env = workspaceEnv(fixture);
+  const plain = await runCli(fixture.workspace, env, ["workspace", "detect"]);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.match(plain.stdout, /recipe proposed: start, stop, health; ports 3000, 4100, 4200; width 3; RSS 1536 MiB/);
+  assert.match(plain.stdout, /start, stop, health and ports from docker-compose\.yml/);
+  assert.match(plain.stdout, /ports from \.maestro\/config\.yml/);
+  assert.equal(plain.stdout.split("\n").filter((line) => line.includes("from docker-compose.yml")).length, 1);
+  assert.doesNotMatch(plain.stdout, /^\s*(?:start|stop|health|ports) from docker-compose\.yml\s*$/m);
+  assert.match(plain.stdout, /recipe proposed: start, stop; no ports; width 2; RSS 1024 MiB/);
+  assert.match(plain.stdout, /start from Procfile/);
+  assert.match(plain.stdout, /stop from package\.json/);
+  assert.match(plain.stdout, /recipe proposed: start, stop, health; no ports; width 2; RSS 1024 MiB/);
+  assert.match(plain.stdout, /start, stop and health from Makefile/);
+  assert.match(plain.stdout, /note: Procfile also defines 'worker'; only Makefile's start target was used/);
+  assert.match(plain.stdout, /recipe: none \(no supported source found\)/);
+  for (const path of Object.keys(fixture.services).map((name) => `services/${name}`)) {
+    const serviceLine = lineFor(plain.stdout, path);
+    assert.ok(serviceLine.includes(path));
+    assert.equal(plain.stdout.split("\n").filter((line) => line.includes(path) && /recipe proposed:|recipe: none|recipe: already confirmed|\bfrom (?:docker-compose|Makefile|Procfile|package\.json|\.maestro)/.test(line)).length, 0);
+  }
+  const json = await runCli(fixture.workspace, env, ["workspace", "detect", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  const services = JSON.parse(json.stdout).services as Array<{ path: string; proposedRecipe?: Record<string, unknown> }>;
+  const byPath = new Map(services.map((service) => [service.path, service]));
+  assert.deepEqual(byPath.get("services/api")?.proposedRecipe, {
+    start: "docker compose -f docker-compose.yml up -d", stop: "docker compose -f docker-compose.yml down", health: "true",
+    ports: [3000, 4100, 4200], width: 3, rssBytes: 1610612736,
+    sources: [
+      { kind: "compose", file: "docker-compose.yml", fields: ["start", "stop", "health", "ports"] },
+      { kind: "package-json", file: "package.json", fields: [] },
+      { kind: "config", file: ".maestro/config.yml", fields: ["ports"] },
+    ], notes: [],
+  });
+  assert.deepEqual(byPath.get("services/web")?.proposedRecipe, {
+    start: "npm start", stop: "npm run stop", ports: [], width: 2, rssBytes: 1073741824,
+    sources: [
+      { kind: "procfile", file: "Procfile", fields: ["start"] },
+      { kind: "package-json", file: "package.json", fields: ["stop"] },
+    ], notes: [],
+  });
+  assert.deepEqual(byPath.get("services/worker")?.proposedRecipe, {
+    start: "make start", stop: "make stop", health: "make health", ports: [], width: 2, rssBytes: 1073741824,
+    sources: [
+      { kind: "makefile", file: "Makefile", fields: ["start", "stop", "health"] },
+      { kind: "procfile", file: "Procfile", fields: [] },
+    ], notes: ["Procfile also defines 'worker'; only Makefile's start target was used"],
+  });
+  assert.equal(byPath.get("services/shared")?.proposedRecipe, undefined);
+});
+
+test("S13 confirmed recipe status appears in plain output and JSON alongside fresh proposal", async () => {
+  const fixture = makeWorkspaceFixture();
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: [{ path: "services/api", recipe: { start: "keep-me", ports: [3000], width: 1, rss_bytes: 536870912 } }, "services/web"],
+    docs_home: "docs/",
+  }));
+  const plain = await runCli(fixture.workspace, workspaceEnv(fixture), ["workspace", "detect"]);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.match(plain.stdout, /recipe: already confirmed in workspace\.yml/);
+  const json = await runCli(fixture.workspace, workspaceEnv(fixture), ["workspace", "detect", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  const api = (JSON.parse(json.stdout).services as Array<{ path: string; confirmedRecipe?: { start: string }; proposedRecipe?: { start: string } }>).find((service) => service.path === "services/api");
+  assert.equal(api?.confirmedRecipe?.start, "keep-me");
+  assert.equal(api?.proposedRecipe?.start, "docker compose -f docker-compose.yml up -d");
 });

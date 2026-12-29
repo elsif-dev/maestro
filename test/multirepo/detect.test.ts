@@ -656,3 +656,34 @@ test("detect() resolves a relative workspaceRoot to an absolute docsHome", () =>
   assert.equal(result.docsHome, join(fixture.workspace, "docs"));
   assert.equal(result.docsHome.startsWith("/"), true, "docsHome must be absolute even from a relative workspaceRoot");
 });
+
+test("S9 re-detect carries confirmed recipe unchanged while proposing changed source ports", () => {
+  const fixture = makeWorkspaceFixture();
+  const path = join(fixture.workspace, ".maestro", "workspace.yml");
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  const confirmed = { start: "keep-me", ports: [3000], width: 1, rss_bytes: 536870912 };
+  writeFileSync(path, stringify({ services: [{ path: "services/api", recipe: confirmed }, "services/web", "services/shared", "services/worker"], docs_home: "docs/" }));
+  const before = readFileSync(path, "utf8");
+  const compose = join(fixture.services.api, "docker-compose.yml");
+  writeFileSync(compose, readFileSync(compose, "utf8").replace('      - "3000:3000"', '      - "3000:3000"\n      - "4300:4300"'));
+  const result = detect(fixture.workspace);
+  const api = result.services.find((service) => service.path === "services/api");
+  assert.equal(readFileSync(path, "utf8"), before);
+  assert.deepEqual(api?.confirmedRecipe, confirmed);
+  assert.equal(api?.proposedRecipe?.start, "docker compose -f docker-compose.yml up -d");
+  assert.deepEqual(api?.proposedRecipe?.ports, [3000, 4100, 4200, 4300]);
+  assert.notEqual(api?.proposedRecipe?.start, api?.confirmedRecipe?.start);
+});
+
+test("S9 invalid nested recipe leaves its path and other entries in re-detect", () => {
+  const fixture = makeWorkspaceFixture();
+  mkdirSync(join(fixture.workspace, ".maestro"), { recursive: true });
+  writeFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), stringify({
+    services: ["services/web", { path: "services/api", recipe: { start: "bad-width", ports: [3000], width: 0, rss_bytes: 536870912 } }],
+    docs_home: "docs/",
+  }));
+  const result = detect(fixture.workspace);
+  assert.ok(result.diff?.unchanged.includes("services/web"));
+  assert.ok(result.diff?.unchanged.includes("services/api"));
+  assert.equal(result.services.find((service) => service.path === "services/api")?.confirmedRecipe, undefined);
+});
