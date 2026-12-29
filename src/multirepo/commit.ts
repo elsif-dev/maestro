@@ -187,7 +187,7 @@ export function commit(workspaceRoot: string, plan: WorkspacePlan, env: Record<s
     isGitCheckout(relPath) && existsSync(join(workspaceAbs, relPath, ".maestro", "config.yml"));
 
   const configInput: Record<string, unknown> = {
-    services: plan.services.filter((s) => s.include && configuredOf(s.path)).map((s) => s.path),
+    services: plan.services.filter((s) => s.include && configuredOf(s.path)).map((s) => s.recipe ? { path: s.path, recipe: s.recipe } : s.path),
     docs_home: docsHomeField(workspaceAbs, docsAbs),
     controller_cap: plan.controllerCap ?? 5,
   };
