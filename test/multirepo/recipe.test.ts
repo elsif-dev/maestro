@@ -49,6 +49,29 @@ test("S1 aliases and compose host port forms parse exactly", () => {
   assert.deepEqual(parseCompose(dir)?.ports, [3000, 8080]);
 });
 
+test("S1 ignores Procfile comments and blank compose health checks while parsing published ports", () => {
+  const dir = tempDir("recipe-realistic-inputs-");
+  writeFileSync(join(dir, "Procfile"), "# web: old command\nweb: npm start\n");
+  assert.equal(parseProcfile(dir)?.source.start, "npm start");
+  writeFileSync(join(dir, "compose.yml"), `services:\n  first:\n    healthcheck:\n      test: ["CMD"]\n    ports:\n      - target: 80\n      - target: 80\n        published: "8080"\n      - 3000\n      - "80"\n  second:\n    healthcheck:\n      test: ["CMD-SHELL", "   "]\n  third:\n    healthcheck:\n      test: ["CMD", "healthy"]\n`);
+  assert.deepEqual(parseCompose(dir)?.ports, [8080]);
+  assert.equal(parseCompose(dir)?.health, "healthy");
+  writeFileSync(join(dir, "compose.yml"), `services:\n  first:\n    healthcheck:\n      test: ["CMD-SHELL"]\n  second:\n    healthcheck:\n      test: ["CMD", "later"]\n`);
+  assert.equal(parseCompose(dir)?.health, "later");
+});
+
+test("S1 Makefile parses multiple double-colon targets but ignores assignments", () => {
+  const dir = tempDir("recipe-make-targets-");
+  for (const rule of ["start:", "start:deps", "start: deps", "start::deps", "start stop: deps"]) {
+    writeFileSync(join(dir, "Makefile"), rule);
+    assert.equal(parseMakefile(dir)?.start, "make start", `${rule} should be a target rule`);
+  }
+  writeFileSync(join(dir, "Makefile"), "start:=x\nstart::=x\nstart ::= x\n");
+  assert.equal(parseMakefile(dir), undefined);
+  writeFileSync(join(dir, "Makefile"), "start := value\nstop ::= value\nstart stop:: deps\nhealth: deps\n");
+  assert.deepEqual(parseMakefile(dir), { kind: "makefile", file: "Makefile", start: "make start", stop: "make stop", health: "make health", width: 1 });
+});
+
 test("S2 merge uses field precedence independently and unions sorted ports", () => {
   const sources: RecipeSource[] = [
     { kind: "compose", file: "docker-compose.yml", start: "compose-start", ports: [8080], width: 2 },
@@ -127,6 +150,10 @@ test("S5 absent sources have no proposal while config ports alone yield incomple
 });
 
 test("S6 edited ports, width and RSS validate with field-specific errors and preserve prior edits", () => {
+  assert.deepEqual(parsePortsInput(""), { ok: true, ports: [] });
+  assert.deepEqual(parsePortsInput("  \t "), { ok: true, ports: [] });
+  assert.equal(parsePortsInput("8080,,9090").ok, false);
+  assert.equal(parsePortsInput("8080,").ok, false);
   assert.deepEqual(parsePortsInput("8080, 9090"), { ok: true, ports: [8080, 9090] });
   for (const bad of ["70000", "0", "65536", "8080.5"]) {
     const raw = bad === "70000" ? "8080, 70000" : bad;

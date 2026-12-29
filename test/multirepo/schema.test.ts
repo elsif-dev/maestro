@@ -25,3 +25,13 @@ test("S9 existing entries reject malformed paths but preserve valid paths with i
   }
   assert.deepEqual(parseExistingServiceEntries(["services/web", { path: "services/api", recipe }]), { paths: ["services/web", "services/api"], confirmedRecipes: { "services/api": recipe } });
 });
+
+test("S9 first duplicate service entry wins even when it has no valid recipe", () => {
+  assert.deepEqual(parseExistingServiceEntries(["services/api", { path: "services/api", recipe }]), {
+    paths: ["services/api", "services/api"], confirmedRecipes: {},
+  });
+  assert.deepEqual(parseExistingServiceEntries([
+    { path: "services/api", recipe: { ...recipe, width: 0 } },
+    { path: "services/api", recipe },
+  ]), { paths: ["services/api", "services/api"], confirmedRecipes: {} });
+});

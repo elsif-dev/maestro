@@ -1,6 +1,11 @@
+import type { StackRecipe } from "./schema.ts";
+import type { StackRecipeProposal } from "./recipe.ts";
+
 export type DetectedService = {
   path: string; // relative to workspace main checkout, e.g. "services/api"
   configured: boolean; // has .maestro/config.yml
+  proposedRecipe?: StackRecipeProposal;
+  confirmedRecipe?: StackRecipe;
 };
 
 export type DependencyEdge = {
@@ -30,7 +35,7 @@ export type OrderConflict = {
 };
 
 export type WorkspacePlan = {
-  services: { path: string; include: boolean }[]; // user-confirmed/edited membership + order (array order = plan order)
+  services: { path: string; include: boolean; recipe?: StackRecipe }[]; // user-confirmed/edited membership + order (array order = plan order)
   docsHome: string; // absolute or workspace-relative; validated by commit()
   stackIdleTimeout?: number;
   controllerCap?: number; // default 5
