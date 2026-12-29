@@ -2,6 +2,8 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parse } from "yaml";
 import { isValidGitMarker } from "./git-marker.ts";
+import { detectStackRecipe } from "./recipe.ts";
+import { parseExistingServiceEntries, type StackRecipe } from "./schema.ts";
 import type { DependencyEdge, DetectedService, DetectResult, OrderConflict } from "./types.ts";
 
 function serviceName(servicePath: string): string {
@@ -302,6 +304,7 @@ export function order(services: DetectedService[], edges: DependencyEdge[]): { o
 
 type ExistingWorkspaceConfig = {
   services: string[];
+  confirmedRecipes: Record<string, StackRecipe>;
   docs_home?: string;
   stack_idle_timeout?: number;
   controller_cap?: number;
@@ -314,11 +317,13 @@ function readExistingConfig(workspaceRoot: string): ExistingWorkspaceConfig | un
     const parsed = parse(readFileSync(path, "utf8"));
     if (!parsed || typeof parsed !== "object") return undefined;
     const rawServices = (parsed as Record<string, unknown>).services;
-    if (!Array.isArray(rawServices) || !rawServices.every((s) => typeof s === "string")) return undefined;
+    if (!Array.isArray(rawServices)) return undefined;
+    const serviceEntries = parseExistingServiceEntries(rawServices);
+    if (!serviceEntries) return undefined;
     // A hand-edited workspace.yml could carry a duplicate path; keep only its first occurrence
     // so a duplicate never builds a self-edge in the prior-order chain.
     const seen = new Set<string>();
-    const services = rawServices.filter((s) => {
+    const services = serviceEntries.paths.filter((s) => {
       if (seen.has(s)) return false;
       seen.add(s);
       return true;
@@ -330,6 +335,7 @@ function readExistingConfig(workspaceRoot: string): ExistingWorkspaceConfig | un
 
     return {
       services,
+      confirmedRecipes: serviceEntries.confirmedRecipes,
       docs_home: typeof docsHome === "string" ? docsHome : undefined,
       stack_idle_timeout: typeof stackIdleTimeout === "number" ? stackIdleTimeout : undefined,
       controller_cap: typeof controllerCap === "number" ? controllerCap : undefined,
@@ -341,7 +347,16 @@ function readExistingConfig(workspaceRoot: string): ExistingWorkspaceConfig | un
 
 export function detect(workspaceRoot: string): DetectResult {
   workspaceRoot = resolve(workspaceRoot);
-  const services = detectServices(workspaceRoot);
+  const existing = readExistingConfig(workspaceRoot);
+  const services = detectServices(workspaceRoot).map((service) => {
+    const proposedRecipe = detectStackRecipe(join(workspaceRoot, service.path));
+    const confirmedRecipe = existing?.confirmedRecipes[service.path];
+    return {
+      ...service,
+      ...(proposedRecipe === undefined ? {} : { proposedRecipe }),
+      ...(confirmedRecipe === undefined ? {} : { confirmedRecipe }),
+    };
+  });
   const servicesDir = join(workspaceRoot, "services");
   const detectedPaths = new Set(services.map((s) => s.path));
   const skipped: string[] = [];
@@ -357,7 +372,6 @@ export function detect(workspaceRoot: string): DetectResult {
   const edges = inferEdges(workspaceRoot, services);
   const { order: proposedOrder, cycle } = order(services, edges);
 
-  const existing = readExistingConfig(workspaceRoot);
   let finalOrder = proposedOrder;
   let diff: DetectResult["diff"];
   let orderConflicts: OrderConflict[] = [];

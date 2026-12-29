@@ -640,3 +640,46 @@ test("commit() does not falsely warn tracked for a stale link when the service d
   assert.equal(existsSync(join(plainDir, ".maestro", "workspace.link")), false, "the stale link is still removed");
   assert.deepEqual(result.warnings, [], "no false tracked warning for a non-repo-root service dir");
 });
+
+const F11_RECIPE = { start: "npm start", stop: "npm run stop", health: "true", ports: [3000, 4200], width: 2, rss_bytes: 1073741824 };
+
+test("S7 confirmed recipe persists as a schema-valid object with rss_bytes", () => {
+  const fixture = makeWorkspaceFixture();
+  const plan: WorkspacePlan = { ...workspacePlan(fixture), services: [
+    { path: "services/api", include: true, recipe: F11_RECIPE },
+    { path: "services/web", include: true },
+  ] };
+  commit(fixture.workspace, plan, env(fixture.root));
+  const raw = parse(readFileSync(join(fixture.workspace, ".maestro", "workspace.yml"), "utf8"));
+  assert.deepEqual(raw.services, [{ path: "services/api", recipe: F11_RECIPE }, "services/web"]);
+  assert.equal("rssBytes" in raw.services[0].recipe, false);
+  assert.deepEqual(WorkspaceConfigSchema.parse(raw).services, raw.services);
+});
+
+test("S7 invalid recipe width and blank starts reject before workspace write", () => {
+  for (const invalid of [{ ...F11_RECIPE, width: 0 }, { ...F11_RECIPE, start: "" }, { ...F11_RECIPE, start: "   " }]) {
+    const fixture = makeWorkspaceFixture();
+    const plan: WorkspacePlan = { ...workspacePlan(fixture), services: [{ path: "services/api", include: true, recipe: invalid }] };
+    assert.throws(() => commit(fixture.workspace, plan, env(fixture.root)));
+    assert.equal(existsSync(join(fixture.workspace, ".maestro", "workspace.yml")), false);
+  }
+});
+
+test("S8 skipping a proposal and clearing a confirmed recipe write plain paths", () => {
+  const fixture = makeWorkspaceFixture();
+  const initial: WorkspacePlan = { ...workspacePlan(fixture), services: [
+    { path: "services/api", include: true, recipe: F11_RECIPE },
+    { path: "services/web", include: true },
+    { path: "services/worker", include: true, recipe: F11_RECIPE },
+  ] };
+  commit(fixture.workspace, initial, env(fixture.root));
+  const config = join(fixture.workspace, ".maestro", "workspace.yml");
+  assert.deepEqual((parse(readFileSync(config, "utf8")) as { services: unknown[] }).services, [{ path: "services/api", recipe: F11_RECIPE }, "services/web"]);
+  const cleared: WorkspacePlan = { ...initial, services: [
+    { path: "services/api", include: true },
+    { path: "services/web", include: true },
+    { path: "services/worker", include: true, recipe: F11_RECIPE },
+  ] };
+  commit(fixture.workspace, cleared, env(fixture.root));
+  assert.deepEqual((parse(readFileSync(config, "utf8")) as { services: unknown[] }).services, ["services/api", "services/web"]);
+});

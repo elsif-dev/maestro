@@ -1,0 +1,16 @@
+┌─ Recipe for services/worker has no health check ──────────────────────┐
+│ start: make start                                                     │
+│ stop:  make stop                                                      │
+│ No health command was found in Makefile or Procfile.                  │
+│                                                                        │
+│ Without a health check, F12 cannot report this stack as running.       │
+│ Add a health command by editing, or continue without one.             │
+│                                                                        │
+│ 1. Edit recipe [recommended]                                           │
+│    Add a health check command or change other fields.                 │
+│ 2. Confirm without health check                                        │
+│    Save the recipe; running status will remain unknown without health. │
+│ 3. Skip recipe                                                         │
+│    Keep services/worker included, with no recipe entry.                │
+└───────────────────────────────────────────────────────────────────────┘
+> _

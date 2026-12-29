@@ -1,0 +1,12 @@
+Writing .maestro/workspace.yml in /home/jo/acme-workspace ...
+
+  services:          services/api, services/shared, services/web, services/worker
+  recipes confirmed: services/api, services/worker
+  recipes skipped:   services/web
+  recipes proposed:  none for services/shared
+
+Committed to acme-workspace main:
+  a1b2c3d  Add workspace.yml: 4 services, 2 confirmed recipes
+
+Recipe entries are written only for included, configured services you confirmed.
+No stack was started.

@@ -13,9 +13,12 @@ export type DependencyEdge = {
 };
 
 export type ServiceRecipe = {
-  dockerCompose?: { file: string; service: string; ports: string[] };
+  dockerCompose?: { file: string; service: string; ports: string[]; services: { name: string; image: string; health: string }[] };
+  composeDecoy?: { file: string; service: string; port: string; health: string };
   procfile?: { file: string; processes: Record<string, string> };
   packageJson?: { file: string; scripts: Record<string, string> };
+  configPorts?: { file: string; services: Record<string, number> };
+  makefile?: { file: string; targets: string[] };
 };
 
 export type WorkspaceFixture = {
@@ -94,7 +97,7 @@ export function makeWorkspaceFixture(opts?: { name?: string }): WorkspaceFixture
 
   const apiDir = join(servicesDir, "api");
   mkdirSync(join(apiDir, ".maestro"), { recursive: true });
-  writeFileSync(join(apiDir, ".maestro", "config.yml"), CONFIG);
+  writeFileSync(join(apiDir, ".maestro", "config.yml"), `${CONFIG}\nservices:\n  fixture-extra: 4200\n`);
   writeFileSync(join(apiDir, "openapi.yaml"), [
     "openapi: 3.0.0",
     "info:",
@@ -103,16 +106,25 @@ export function makeWorkspaceFixture(opts?: { name?: string }): WorkspaceFixture
     "paths: {}",
     "",
   ].join("\n"));
-  const apiPorts = ["3000:3000"];
+  const apiPorts = ["3000:3000", "4100:4100"];
   writeFileSync(join(apiDir, "docker-compose.yml"), [
     "services:",
     "  api:",
     "    image: node:20",
     "    ports:",
     `      - "${apiPorts[0]}"`,
+    "    healthcheck:",
+    '      test: ["CMD-SHELL", "true"]',
+    "  sidecar:",
+    "    image: busybox",
+    "    ports:",
+    `      - "${apiPorts[1]}"`,
+    "    healthcheck:",
+    '      test: ["CMD", "false"]',
     "",
   ].join("\n"));
-  const apiScripts = { start: "node index.js" };
+  writeFileSync(join(apiDir, "compose.yml"), 'services:\n  decoy:\n    image: busybox\n    ports:\n      - "3999:3999"\n    healthcheck:\n      test: ["CMD", "decoy-health"]\n');
+  const apiScripts = { start: "node index.js", stop: "node scripts/stop.js" };
   writeJson(join(apiDir, "package.json"), { name: `@${name}/api`, version: "0.0.0", scripts: apiScripts });
   initAndCommit(git, apiDir);
   git(apiDir, "branch", "feature/ports-a");
@@ -121,7 +133,7 @@ export function makeWorkspaceFixture(opts?: { name?: string }): WorkspaceFixture
   const webDir = join(servicesDir, "web");
   mkdirSync(join(webDir, ".maestro"), { recursive: true });
   writeFileSync(join(webDir, ".maestro", "config.yml"), CONFIG);
-  const webScripts = { dev: "vite", start: "node server.js" };
+  const webScripts = { dev: "vite", start: "node server.js", stop: "node scripts/stop.js" };
   writeJson(join(webDir, "package.json"), {
     name: `@${name}/web`,
     version: "0.0.0",
@@ -151,6 +163,7 @@ export function makeWorkspaceFixture(opts?: { name?: string }): WorkspaceFixture
   });
   const workerProcesses = { worker: "node worker.js" };
   writeFileSync(join(workerDir, "Procfile"), "worker: node worker.js\n");
+  writeFileSync(join(workerDir, "Makefile"), "start:\n\t@true\nstop:\n\t@true\nhealth:\n\t@true\n");
   initAndCommit(git, workerDir);
 
   const nonGitDir = join(servicesDir, "notes");
@@ -186,7 +199,12 @@ export function makeWorkspaceFixture(opts?: { name?: string }): WorkspaceFixture
     order: ["shared", "api", "web", "worker"],
     recipes: {
       api: {
-        dockerCompose: { file: join(apiDir, "docker-compose.yml"), service: "api", ports: apiPorts },
+        dockerCompose: { file: join(apiDir, "docker-compose.yml"), service: "api", ports: apiPorts, services: [
+          { name: "api", image: "node:20", health: "true" },
+          { name: "sidecar", image: "busybox", health: "false" },
+        ] },
+        composeDecoy: { file: join(apiDir, "compose.yml"), service: "decoy", port: "3999:3999", health: "decoy-health" },
+        configPorts: { file: join(apiDir, ".maestro", "config.yml"), services: { "fixture-extra": 4200 } },
         packageJson: { file: join(apiDir, "package.json"), scripts: apiScripts },
       },
       web: {
@@ -195,6 +213,7 @@ export function makeWorkspaceFixture(opts?: { name?: string }): WorkspaceFixture
       },
       worker: {
         procfile: { file: join(workerDir, "Procfile"), processes: workerProcesses },
+        makefile: { file: join(workerDir, "Makefile"), targets: ["start", "stop", "health"] },
       },
     },
     portBranches: { service: "api", branches: ["feature/ports-a", "feature/ports-b"] },

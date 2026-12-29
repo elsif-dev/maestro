@@ -1,0 +1,18 @@
+┌─ Recipe for services/api: confirm, edit, or skip? ─────────────────────┐
+│ Proposed fields:                                                       │
+│   start:  docker compose -f docker-compose.yml up -d [docker-compose]  │
+│   stop:   docker compose -f docker-compose.yml down   [docker-compose]│
+│   health: curl -f http://localhost:8080/health         [docker-compose]│
+│   ports:  8080, 9090 [compose + .maestro/config.yml; union, deduped]   │
+│   width:  2; expected RSS: 1024 MiB [estimated from compose services]  │
+│                                                                        │
+│ 1. Confirm this recipe [recommended]                                   │
+│    Save these values with services/api in workspace.yml.               │
+│ 2. Edit recipe                                                         │
+│    Change any command, port, width or expected RSS before saving.      │
+│ 3. Skip recipe                                                         │
+│    Keep services/api in the workspace, without a recipe entry.         │
+└───────────────────────────────────────────────────────────────────────┘
+> _
+
+No service is started by confirming a recipe.

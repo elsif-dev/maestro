@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 import { makeWorkspaceFixture } from "./workspace-fixture.ts";
 import { tempDir } from "./tmp.ts";
 
@@ -73,6 +74,19 @@ test("every planted recipe file exists and contains its documented values", () =
   const composeContent = readFileSync(compose.file, "utf8");
   assert.ok(composeContent.includes(compose.service));
   for (const port of compose.ports) assert.ok(composeContent.includes(port));
+  const parsedCompose = parse(composeContent) as { services: Record<string, { image: string; healthcheck: { test: string[] } }> };
+  assert.deepEqual(Object.keys(parsedCompose.services), compose.services.map((service) => service.name));
+  for (const service of compose.services) {
+    assert.equal(parsedCompose.services[service.name].image, service.image);
+    assert.deepEqual(parsedCompose.services[service.name].healthcheck.test.slice(1), [service.health]);
+  }
+  const decoy = fx.recipes.api.composeDecoy!;
+  const parsedDecoy = parse(readFileSync(decoy.file, "utf8")) as { services: Record<string, { ports: string[]; healthcheck: { test: string[] } }> };
+  assert.deepEqual(Object.keys(parsedDecoy.services), [decoy.service]);
+  assert.deepEqual(parsedDecoy.services[decoy.service].ports, [decoy.port]);
+  assert.deepEqual(parsedDecoy.services[decoy.service].healthcheck.test, ["CMD", decoy.health]);
+  const config = fx.recipes.api.configPorts!;
+  assert.deepEqual((parse(readFileSync(config.file, "utf8")) as { services: Record<string, number> }).services, config.services);
 
   for (const [serviceName, recipe] of Object.entries(fx.recipes)) {
     if (recipe.procfile) {
@@ -87,7 +101,13 @@ test("every planted recipe file exists and contains its documented values", () =
         assert.equal(pkg.scripts[script], command, `${serviceName} package.json script ${script}`);
       }
     }
+    if (recipe.makefile) {
+      const content = readFileSync(recipe.makefile.file, "utf8");
+      assert.equal(content, recipe.makefile.targets.map((target) => `${target}:\n\t@true\n`).join(""));
+    }
   }
+  const sharedPkg = JSON.parse(readFileSync(join(fx.services.shared, "package.json"), "utf8"));
+  assert.deepEqual(Object.keys(sharedPkg).sort(), ["name", "version"]);
 });
 
 test("two fixtures don't share paths", () => {
